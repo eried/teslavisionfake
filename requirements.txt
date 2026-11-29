@@ -1,0 +1,16 @@
+# Installed by setup.ps1 after the CUDA 12.8 PyTorch wheel.
+# Do not pip-install this file first: torch must come from the cu128 index.
+pyyaml>=6.0
+pillow>=10.0
+numpy>=1.26
+ultralytics>=8.3
+# Optional later:
+# opencv-python-headless
+# trimesh
+# Used by hud_sync / printable / envmap / metric_fix:
+opencv-python
+scipy
+trimesh
+# trimesh 3MF loading (validation only):
+lxml
+networkx

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Print cleanup</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --bg:#121416; --panel:#1b1e22; --line:#2c3137; --text:#e6e8ea; --muted:#8b939c; --accent:#4cc38a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--text); display:grid; grid-template-columns: 260px 1fr; height:100vh; }
+  aside { background:var(--panel); border-right:1px solid var(--line); padding:16px; display:flex; flex-direction:column; gap:14px; overflow:auto; }
+  h1 { font-size:15px; margin:0; }
+  .group { display:flex; flex-direction:column; gap:6px; }
+  .label { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .tools { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  button { background:#262a30; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:7px 8px; cursor:pointer; font:inherit; }
+  button.on { outline:2px solid var(--accent); }
+  button.primary { background:var(--accent); color:#0c1a12; border:none; font-weight:600; }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; vertical-align:-1px; }
+  main { position:relative; overflow:hidden; cursor:crosshair; }
+  #stage { position:absolute; transform-origin:0 0; image-rendering:pixelated; }
+  #stage canvas, #stage img { position:absolute; left:0; top:0; image-rendering:pixelated; }
+  #status { color:var(--muted); font-size:12px; white-space:pre-wrap; }
+  kbd { background:#262a30; border:1px solid var(--line); border-radius:4px; padding:0 4px; font-size:11px; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Print cleanup</h1>
+  <div class="group">
+    <span class="label">Brush</span>
+    <div class="tools">
+      <button data-tool="delete" class="on"><span class="sw" style="background:#e5484d"></span>Delete</button>
+      <button data-tool="flatten"><span class="sw" style="background:#3e63dd"></span>Flatten</button>
+      <button data-tool="keep"><span class="sw" style="background:#30a46c"></span>Keep</button>
+      <button data-tool="erase">Eraser</button>
+    </div>
+    <label>Size <input id="size" type="range" min="1" max="40" value="6"> <span id="sizev">6</span> cells</label>
+  </div>
+  <div class="group">
+    <span class="label">View</span>
+    <div class="tools">
+      <button data-view="color" class="on">Color</button>
+      <button data-view="height">Height</button>
+    </div>
+    <label><input id="showpath" type="checkbox" checked> Show driven path</label>
+  </div>
+  <div class="group">
+    <button class="primary" id="save">Save &amp; rebuild print</button>
+    <button id="clear">Clear all edits</button>
+  </div>
+  <div id="status">Loading…</div>
+  <div style="color:var(--muted);font-size:12px">
+    Wheel = zoom, right-drag = pan.<br>
+    <kbd>D</kbd> delete, <kbd>F</kbd> flatten, <kbd>K</kbd> keep, <kbd>E</kbd> eraser, <kbd>[</kbd>/<kbd>]</kbd> brush size.<br>
+    The image is a top view; the path is where the car drove.
+  </div>
+</aside>
+<main id="main">
+  <div id="stage">
+    <img id="base" alt="">
+    <canvas id="path"></canvas>
+    <canvas id="paint" style="opacity:.6"></canvas>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const COLORS = { delete:[229,72,77], flatten:[62,99,221], keep:[48,164,108] };
+let tool = "delete", view = "color", meta = null, zoom = 4, pan = [20, 20];
+let painting = false, panning = null;
+const paint = $("paint"), pctx = paint.getContext("2d");
+
+async function load() {
+  meta = await (await fetch("/grid/grid_meta.json")).json();
+  for (const c of [paint, $("path")]) { c.width = meta.width; c.height = meta.height; }
+  const er = await fetch("/grid/edits.png?" + Date.now());
+  if (er.ok) {
+    const ed = new Image();
+    ed.onload = () => pctx.drawImage(ed, 0, 0);
+    ed.src = URL.createObjectURL(await er.blob());
+  }
+  setView(view);
+  drawPath();
+  const main = $("main").getBoundingClientRect();
+  zoom = Math.max(1, Math.floor(Math.min(main.width / meta.width, main.height / meta.height)));
+  pan = [(main.width - meta.width * zoom) / 2, (main.height - meta.height * zoom) / 2];
+  apply();
+  info();
+}
+async function info() {
+  const r = await fetch("/grid/print_info.json");
+  if (!r.ok) return;
+  const i = await r.json();
+  $("status").textContent = `Grid ${meta.width}×${meta.height} at ${meta.cell_m} m\n` +
+    `Print ${i.size_mm.join(" × ")} mm, ${i.triangles} triangles\nWatertight: ${i.watertight}` +
+    (i.stats ? `\nAuto: ${i.stats.spikes_removed} spikes removed, ${i.stats.filled} cells filled` : "") +
+    (i.stats && i.stats.edited_delete !== undefined ? `\nEdits: ${i.stats.edited_delete} deleted, ${i.stats.edited_flatten} flattened` : "");
+}
+function setView(v) {
+  view = v;
+  $("base").src = `/grid/grid_${v}.png?` + Date.now();
+  document.querySelectorAll("[data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === v));
+}
+function drawPath() {
+  const c = $("path").getContext("2d");
+  c.clearRect(0, 0, meta.width, meta.height);
+  if (!$("showpath").checked) return;
+  c.fillStyle = "#fff";
+  for (const [x, y] of meta.trajectory_px) c.fillRect(Math.round(x), Math.round(y), 1, 1);
+}
+// The grid's row 0 is -y (right of the car); flip vertically so +y (left) is up.
+function apply() {
+  const s = $("stage");
+  s.style.width = meta.width + "px"; s.style.height = meta.height + "px";
+  s.style.transform = `translate(${pan[0]}px, ${pan[1]}px) scale(${zoom}, ${-zoom}) translateY(${-meta.height}px)`;
+}
+function cellAt(ev) {
+  const r = $("main").getBoundingClientRect();
+  const x = (ev.clientX - r.left - pan[0]) / zoom;
+  const y = meta.height - (ev.clientY - r.top - pan[1]) / zoom;
+  return [x, y];
+}
+function dab(ev) {
+  const [x, y] = cellAt(ev);
+  const rad = +$("size").value / 2;
+  pctx.save();
+  pctx.beginPath(); pctx.arc(x, y, rad, 0, Math.PI * 2);
+  if (tool === "erase") { pctx.globalCompositeOperation = "destination-out"; pctx.fillStyle = "#000"; }
+  else { const [r, g, b] = COLORS[tool]; pctx.fillStyle = `rgb(${r},${g},${b})`; }
+  pctx.fill(); pctx.restore();
+}
+// Painting is anti-aliased; snap to pure label colors before saving.
+function exportEdits() {
+  const img = pctx.getImageData(0, 0, meta.width, meta.height), d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 100) { d[i] = d[i + 1] = d[i + 2] = d[i + 3] = 0; continue; }
+    let best = null, bd = 1e9;
+    for (const c of Object.values(COLORS)) {
+      const dd = (d[i] - c[0]) ** 2 + (d[i + 1] - c[1]) ** 2 + (d[i + 2] - c[2]) ** 2;
+      if (dd < bd) { bd = dd; best = c; }
+    }
+    [d[i], d[i + 1], d[i + 2], d[i + 3]] = [best[0], best[1], best[2], 255];
+  }
+  const c = document.createElement("canvas"); c.width = meta.width; c.height = meta.height;
+  c.getContext("2d").putImageData(img, 0, 0);
+  return c.toDataURL("image/png");
+}
+const main = $("main");
+main.addEventListener("contextmenu", e => e.preventDefault());
+main.addEventListener("mousedown", e => {
+  if (e.button === 2 || e.button === 1) { panning = [e.clientX - pan[0], e.clientY - pan[1]]; return; }
+  painting = true; dab(e);
+});
+window.addEventListener("mousemove", e => {
+  if (panning) { pan = [e.clientX - panning[0], e.clientY - panning[1]]; apply(); }
+  else if (painting) dab(e);
+});
+window.addEventListener("mouseup", () => { painting = false; panning = null; });
+main.addEventListener("wheel", e => {
+  e.preventDefault();
+  const r = main.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  const nz = Math.min(40, Math.max(0.5, zoom * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+  pan = [mx - (mx - pan[0]) * nz / zoom, my - (my - pan[1]) * nz / zoom];
+  zoom = nz; apply();
+}, { passive: false });
+document.querySelectorAll("[data-tool]").forEach(b => b.onclick = () => setTool(b.dataset.tool));
+document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => setView(b.dataset.view));
+function setTool(t) { tool = t; document.querySelectorAll("[data-tool]").forEach(b => b.classList.toggle("on", b.dataset.tool === t)); }
+$("size").oninput = () => $("sizev").textContent = $("size").value;
+$("showpath").onchange = drawPath;
+window.addEventListener("keydown", e => {
+  const k = e.key.toLowerCase();
+  if (k === "d") setTool("delete"); else if (k === "f") setTool("flatten");
+  else if (k === "k") setTool("keep"); else if (k === "e") setTool("erase");
+  else if (k === "[" || k === "]") { const s = $("size"); s.value = +s.value + (k === "]" ? 1 : -1); s.oninput(); }
+});
+$("clear").onclick = () => pctx.clearRect(0, 0, meta.width, meta.height);
+$("save").onclick = async () => {
+  $("status").textContent = "Rebuilding print…";
+  const r = await fetch("/api/edits", { method: "POST", headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ png: exportEdits() }) });
+  const j = await r.json();
+  if (!r.ok) { $("status").textContent = "Error: " + j.error; return; }
+  setView(view); info();
+};
+load();
+</script>
+</body>
+</html>

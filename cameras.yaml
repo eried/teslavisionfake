@@ -1,0 +1,130 @@
+# Camera names, filename matching, and an APPROXIMATE Model Y rig.
+#
+# Auto-detection looks at the filename suffix Tesla uses by default:
+#   2025-06-01_14-22-10-front.mp4
+# If a file is not recognised, either rename it, or list it under `files`
+# (relative to the input folder, or an absolute path), or add a `map` entry.
+#
+# A 2026 Model Y (HW4 / AI4, including Juniper) has more physical cameras than
+# TeslaCam writes. Dashcam and Sentry save six exterior views: front (windshield),
+# back, left/right repeaters, left/right pillars. The cabin camera and the front
+# bumper / fascia camera are used by the car but are not written to TeslaCam.
+# If you ever add those files yourself, they are detected here and excluded from
+# reconstruction unless you set include_in_recon: true.
+
+cameras:
+  front:
+    suffixes: ["-front", "_front"]
+    files: []
+    ref_sensor: true
+    include_in_recon: true
+  back:
+    suffixes: ["-back", "_back", "-rear", "_rear"]
+    files: []
+    include_in_recon: true
+  left_repeater:
+    suffixes: ["-left_repeater", "_left_repeater", "-left-repeater"]
+    files: []
+    include_in_recon: true
+  right_repeater:
+    suffixes: ["-right_repeater", "_right_repeater", "-right-repeater"]
+    files: []
+    include_in_recon: true
+  left_pillar:
+    suffixes: ["-left_pillar", "_left_pillar", "-left-pillar"]
+    files: []
+    include_in_recon: true
+  right_pillar:
+    suffixes: ["-right_pillar", "_right_pillar", "-right-pillar"]
+    files: []
+    include_in_recon: true
+  # Optional / not in stock TeslaCam:
+  cabin:
+    suffixes: ["-cabin", "_cabin", "-interior", "_interior"]
+    files: []
+    include_in_recon: false
+  fascia:
+    suffixes: ["-fascia", "_fascia", "-bumper", "_bumper", "-front_bumper"]
+    files: []
+    include_in_recon: false
+
+# File label -> physical camera. Some viewer/app exports name the clips from a
+# rig rotated 180 degrees. Checked on 2026-11-28_00-00-00 by optical flow (the
+# "-front" clip contracts = looks backward), red tail-light glow, visible car
+# body and road side. Remove this block for USB TeslaCam originals, whose
+# names are correct.
+relabel:
+  front: back
+  back: front
+  left_pillar: right_repeater
+  right_pillar: left_repeater
+  left_repeater: right_pillar
+  right_repeater: left_pillar
+
+# Fixed intrinsics (optional). When every reconstructed camera has an entry,
+# COLMAP uses them as-is and does not refine focal length / distortion.
+#
+# Lens model: equidistant fisheye (RADIAL_FISHEYE, params f, cx, cy, k1, k2),
+# as used for Tesla HW4 cameras by dashsplat
+# (github.com/R44VC0RP/dashsplat, pipeline/calib/REPORT.md: front 46.2 deg,
+# back 180.3 deg, pillars/repeaters ~83 deg HFOV) and by ISPRS 3D-ARCH 2026
+# (front f = 3638.7 px at 2896 wide, equidistant).
+# f = (content_width / 2) / (HFOV / 2 in radians).
+#
+# The 2026-11-28 app export is the full native frame scaled to 724x470
+# (0.5x side cams, 0.25x front), plus a 12 px right padding column and the HUD
+# bar, so the optical centre is (362, 235), not the middle of 736x528.
+# Tested on that clip (global mapper, same matches):
+#   published, fixed            46.5k points, 1.21 px, no path breaks  <- used
+#   published + refined k1/k2   41.9k points, 1.23 px, 1 break
+#   self-calibrated RADIAL      45.7k points, 1.30 px (right pillar drifted to 36 deg)
+# For USB originals set reference_width to the native width and scale f/cx/cy,
+# or delete this block and let COLMAP estimate.
+intrinsics:
+  reference_width: 736
+  front:          {model: RADIAL_FISHEYE, params: [909.7, 362, 235, 0, 0]}
+  back:           {model: RADIAL_FISHEYE, params: [230.0, 362, 235, 0, 0]}
+  left_pillar:    {model: RADIAL_FISHEYE, params: [498.0, 362, 235, 0, 0]}
+  right_pillar:   {model: RADIAL_FISHEYE, params: [498.0, 362, 235, 0, 0]}
+  left_repeater:  {model: RADIAL_FISHEYE, params: [498.0, 362, 235, 0, 0]}
+  right_repeater: {model: RADIAL_FISHEYE, params: [498.0, 362, 235, 0, 0]}
+
+# Optional explicit map if suffixes fail. Keys are filenames, values are camera names.
+# map:
+#   "weird-name-1.mp4": front
+#   "weird-name-2.mp4": back
+
+# APPROXIMATE Model Y camera placement, vehicle frame:
+#   X forward, Y left, Z up (metres), origin on the ground under the mid-wheelbase.
+#   yaw_deg: where the lens points, 0 = straight ahead, +90 = left, 180 = back.
+#   pitch_deg: + tilts up, - tilts down.
+# These are NOT factory calibration. The pipeline converts them into COLMAP's
+# cam_from_rig (camera axes: +Z forward, +X right, +Y down, relative to the
+# front camera) as a starting guess, and bundle adjustment
+# (colmap.ba_refine_sensor_from_rig) refines them.
+# Set `approximate_rig: {}` to let COLMAP estimate the rig from the images alone.
+approximate_rig:
+  front:
+    position: [1.85, 0.00, 1.30]    # top of the windshield
+    yaw_deg: 0
+    pitch_deg: 0
+  back:
+    position: [-2.05, 0.00, 0.95]   # above the rear plate
+    yaw_deg: 180
+    pitch_deg: -10
+  left_pillar:
+    position: [0.20, 0.85, 1.20]    # B-pillar, looks forward-left
+    yaw_deg: 55
+    pitch_deg: 0
+  right_pillar:
+    position: [0.20, -0.85, 1.20]
+    yaw_deg: -55
+    pitch_deg: 0
+  left_repeater:
+    position: [1.30, 0.98, 0.90]    # front fender badge, looks rear-left
+    yaw_deg: 140
+    pitch_deg: 0
+  right_repeater:
+    position: [1.30, -0.98, 0.90]
+    yaw_deg: -140
+    pitch_deg: 0

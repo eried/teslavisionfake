@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Tesla-splat replay</title>
+  <style>
+    html, body { margin:0; height:100%; background:#0b0c0e; color:#eee; font:13px/1.4 system-ui,sans-serif; overflow:hidden; }
+    #hud { position:fixed; left:0; right:0; bottom:0; padding:10px 14px 14px; background:linear-gradient(transparent, #0b0c0ecc 30%); }
+    #bar { width:100%; }
+    .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:6px; }
+    button { background:#2a2d35; color:#eee; border:0; border-radius:6px; padding:6px 10px; cursor:pointer; }
+    button.active { background:#4ea1ff; color:#081018; }
+    .note { position:fixed; top:10px; left:12px; max-width:420px; color:#b7bcc6; font-size:12px; text-shadow:0 1px 2px #000; }
+    #err { position:fixed; top:10px; right:12px; color:#ff8b8b; max-width:360px; font-size:12px; }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+      "@sparkjsdev/spark": "https://sparkjs.dev/releases/spark/2.4.0/spark.module.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div class="note">
+    Interactive replay — not a pre-rendered video.<br>
+    Follow the dark-gray Model Y placeholder along the blue path, or fly free.
+    Reflections use a scene environment map; Gaussian splats often do not render into a CubeCamera, so the car will not get a live splat reflection in this viewer.
+  </div>
+  <div id="err"></div>
+  <div id="hud">
+    <input id="bar" type="range" min="0" max="1000" value="0">
+    <div class="row">
+      <button id="play" class="active">Pause</button>
+      <span id="clock">0.00 s</span>
+      <label>Speed <input id="speed" type="range" min="0.25" max="4" step="0.25" value="1"></label>
+      <span id="speedVal">1×</span>
+      <button id="follow" class="active">Follow cam</button>
+      <button id="fly">Free fly</button>
+    </div>
+  </div>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { SparkRenderer, SplatMesh } from "@sparkjsdev/spark";
+
+const err = (m) => { document.getElementById("err").textContent = m; console.error(m); };
+const $ = (id) => document.getElementById(id);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x10141a);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.05, 2000);
+camera.position.set(0, 3, 8);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+const spark = new SparkRenderer({ renderer });
+scene.add(spark);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const trailGeom = new THREE.BufferGeometry();
+const trail = new THREE.Line(trailGeom, new THREE.LineBasicMaterial({ color: 0x3b82f6, linewidth: 2 }));
+scene.add(trail);
+
+const car = new THREE.Group();
+scene.add(car);
+
+function makePlaceholderCar() {
+  // Simple dark-gray Model Y-ish crossover. Not an official Tesla model (trademark).
+  // Drop a car.glb next to this page to replace it. Prefer a CC0 / CC-BY vehicle.
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x2a2c30, metalness: 0.85, roughness: 0.35, envMapIntensity: 1.0 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x111318, metalness: 0.9, roughness: 0.1, transparent: true, opacity: 0.55 });
+  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.8 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.55, 4.2), bodyMat);
+  body.position.y = 0.55;
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.55, 2.0), glassMat);
+  cabin.position.set(0, 1.05, -0.15);
+  const hood = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.12, 1.0), bodyMat);
+  hood.position.set(0, 0.78, 1.4);
+  car.add(body, cabin, hood);
+  for (const [x, z] of [[-0.8, 1.25], [0.8, 1.25], [-0.8, -1.35], [0.8, -1.35]]) {
+    const w = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.24, 16), wheelMat);
+    w.rotation.z = Math.PI / 2;
+    w.position.set(x, 0.32, z);
+    car.add(w);
+  }
+}
+
+function mat4FromPose(p) {
+  // COLMAP world-to-camera (qw,qx,qy,qz,tx,ty,tz) → camera-to-world for the vehicle.
+  const q = new THREE.Quaternion(p.qx, p.qy, p.qz, p.qw);
+  const R = new THREE.Matrix4().makeRotationFromQuaternion(q);
+  const t = new THREE.Vector3(p.tx, p.ty, p.tz);
+  const w2c = new THREE.Matrix4().copy(R).setPosition(t);
+  if (p.camera_to_world && p.camera_to_world.length === 16) {
+    return new THREE.Matrix4().fromArray(p.camera_to_world);
+  }
+  return w2c.invert();
+}
+
+let poses = [];
+let t = 0, playing = true, speed = 1, follow = true, duration = 1;
+
+function applyPose(time) {
+  if (!poses.length) return;
+  const last = poses[poses.length - 1];
+  const t0 = poses[0].t, t1 = last.t;
+  const u = Math.min(Math.max(time, t0), t1);
+  let i = 0;
+  while (i + 1 < poses.length && poses[i + 1].t < u) i++;
+  const a = poses[i], b = poses[Math.min(i + 1, poses.length - 1)];
+  const f = (b.t === a.t) ? 0 : (u - a.t) / (b.t - a.t);
+  const ma = mat4FromPose(a), mb = mat4FromPose(b);
+  const pa = new THREE.Vector3(), pb = new THREE.Vector3();
+  const qa = new THREE.Quaternion(), qb = new THREE.Quaternion();
+  const sa = new THREE.Vector3(), sb = new THREE.Vector3();
+  ma.decompose(pa, qa, sa);
+  mb.decompose(pb, qb, sb);
+  pa.lerp(pb, f);
+  qa.slerp(qb, f);
+  car.position.copy(pa);
+  car.quaternion.copy(qa);
+
+  const pts = [];
+  for (let k = 0; k <= i; k++) {
+    const pk = new THREE.Vector3().setFromMatrixPosition(mat4FromPose(poses[k]));
+    pts.push(pk.x, pk.y, pk.z);
+  }
+  pts.push(pa.x, pa.y, pa.z);
+  trailGeom.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+  trailGeom.computeBoundingSphere();
+
+  if (follow) {
+    const back = new THREE.Vector3(0, 2.0, -7.5).applyQuaternion(qa).add(pa);
+    camera.position.lerp(back, 0.12);
+    const look = pa.clone().add(new THREE.Vector3(0, 1.0, 0));
+    camera.lookAt(look);
+    controls.target.copy(look);
+  }
+}
+
+async function boot() {
+  makePlaceholderCar();
+  try {
+    const glb = await new GLTFLoader().loadAsync("./car.glb");
+    car.clear();
+    car.add(glb.scene);
+  } catch (_) { /* placeholder is fine */ }
+
+  try {
+    const traj = await (await fetch("./trajectory.json")).json();
+    poses = traj.frames || traj.poses || [];
+    duration = poses.length ? poses[poses.length - 1].t : 1;
+    $("bar").max = duration * 1000;
+  } catch (e) {
+    err("No trajectory.json yet. Run Align, then Export, then Replay.");
+  }
+
+  try {
+    const splat = new SplatMesh({ url: "./scene.ply" });
+    scene.add(splat);
+  } catch (e) {
+    err("Could not load scene.ply. The mesh fallback will be tried if present.");
+  }
+  try {
+    const mesh = await new GLTFLoader().loadAsync("./scene.glb");
+    scene.add(mesh.scene);
+  } catch (_) {}
+
+  $("play").onclick = () => { playing = !playing; $("play").textContent = playing ? "Pause" : "Play"; $("play").classList.toggle("active", playing); };
+  $("follow").onclick = () => { follow = true; $("follow").classList.add("active"); $("fly").classList.remove("active"); };
+  $("fly").onclick = () => { follow = false; $("fly").classList.add("active"); $("follow").classList.remove("active"); };
+  $("speed").oninput = () => { speed = Number($("speed").value); $("speedVal").textContent = speed + "×"; };
+  $("bar").oninput = () => { t = Number($("bar").value) / 1000; applyPose(t); };
+
+  let last = performance.now();
+  renderer.setAnimationLoop((now) => {
+    const dt = (now - last) / 1000;
+    last = now;
+    if (playing && poses.length) {
+      t += dt * speed;
+      if (t > duration) t = 0;
+      $("bar").value = t * 1000;
+    }
+    $("clock").textContent = t.toFixed(2) + " s";
+    applyPose(t);
+    if (!follow) controls.update();
+    renderer.render(scene, camera);
+  });
+}
+
+window.addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+boot();
+</script>
+</body>
+</html>

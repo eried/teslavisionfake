@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Tesla-splat sync editor</title>
+  <style>
+    :root { --bg:#101114; --panel:#1a1c21; --ink:#e8e8ea; --muted:#9aa0ab; --acc:#4ea1ff; --in:#3dd68c; --out:#ff6b6b; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.4 system-ui,sans-serif; }
+    header { display:flex; gap:12px; align-items:center; padding:10px 14px; background:var(--panel); border-bottom:1px solid #2a2d35; flex-wrap:wrap; }
+    header h1 { font-size:15px; margin:0; font-weight:600; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:8px; padding:8px; }
+    .cam { background:var(--panel); border-radius:8px; overflow:hidden; }
+    .cam h2 { margin:0; padding:6px 10px; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); display:flex; justify-content:space-between; }
+    video { width:100%; aspect-ratio:16/9; background:#000; display:block; }
+    .nudge { display:flex; gap:4px; align-items:center; padding:6px 8px; font-size:12px; }
+    .nudge button { background:#2a2d35; color:var(--ink); border:0; border-radius:4px; padding:4px 8px; cursor:pointer; }
+    .nudge button:hover { background:#3a3e48; }
+    .nudge input { width:72px; background:#101114; color:var(--ink); border:1px solid #333; border-radius:4px; padding:3px 6px; }
+    #timeline { width:100%; }
+    .bar { padding:8px 14px 16px; background:var(--panel); border-top:1px solid #2a2d35; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px; }
+    button.primary { background:var(--acc); color:#081018; border:0; border-radius:6px; padding:7px 12px; font-weight:600; cursor:pointer; }
+    button.in { background:var(--in); color:#062; }
+    button.out { background:var(--out); color:#fff; }
+    .hint { color:var(--muted); font-size:12px; }
+    kbd { background:#2a2d35; padding:1px 5px; border-radius:3px; font-size:11px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Sync editor</h1>
+    <span class="hint">Click a camera to select it. <kbd>←</kbd> <kbd>→</kbd> nudge 1 frame, Shift = 5 frames, Alt = 1 ms. I / O set in / out.</span>
+    <span id="status" class="hint"></span>
+  </header>
+  <div class="grid" id="grid"></div>
+  <div class="bar">
+    <input id="timeline" type="range" min="0" max="1000" value="0">
+    <div class="row">
+      <button type="button" id="play">Play</button>
+      <span id="clock">0.00 s</span>
+      <span>In <b id="inLabel">0.00</b>s</span>
+      <span>Out <b id="outLabel">—</b>s</span>
+      <button type="button" class="in" id="setIn">Set in</button>
+      <button type="button" class="out" id="setOut">Set out</button>
+      <button type="button" id="auto">Auto-assist</button>
+      <button type="button" class="primary" id="save">Save sync.json</button>
+    </div>
+    <p class="hint">Offsets are added to each camera's local time so it lines up with the front (master) camera. Typical TeslaCam inter-camera skew is only a few milliseconds (about one frame or less); larger jumps usually mean dropped frames or a slow USB drive.</p>
+  </div>
+<script>
+const state = { cameras: {}, order: [], selected: null, t: 0, playing: false, duration: 0, inMs: 0, outMs: null, raf: 0, last: 0 };
+const $ = (id) => document.getElementById(id);
+
+async function load() {
+  const res = await fetch("/api/state");
+  const data = await res.json();
+  state.cameras = data.cameras;
+  state.order = data.order;
+  state.duration = data.duration_ms || 0;
+  state.inMs = data.in_ms || 0;
+  state.outMs = data.out_ms ?? data.duration_ms;
+  $("timeline").max = Math.max(1, state.duration);
+  $("timeline").value = state.inMs;
+  state.t = state.inMs;
+  const grid = $("grid");
+  grid.innerHTML = "";
+  for (const cam of state.order) {
+    const info = state.cameras[cam];
+    if (!info) continue;
+    const card = document.createElement("div");
+    card.className = "cam";
+    card.innerHTML = `<h2><span>${cam}${info.include_in_recon === false ? " (preview only)" : ""}</span><span class="off" data-cam="${cam}">0 ms</span></h2>
+      <video data-cam="${cam}" muted playsinline preload="auto" src="${info.proxy}"></video>
+      <div class="nudge">
+        <button data-act="ms" data-d="-1" data-cam="${cam}">−1 ms</button>
+        <button data-act="frame" data-d="-1" data-cam="${cam}">−1 fr</button>
+        <input data-cam="${cam}" type="number" step="1" value="${info.offset_ms||0}">
+        <span>ms</span>
+        <button data-act="frame" data-d="1" data-cam="${cam}">+1 fr</button>
+        <button data-act="ms" data-d="1" data-cam="${cam}">+1 ms</button>
+      </div>`;
+    card.addEventListener("click", () => state.selected = cam);
+    grid.appendChild(card);
+  }
+  bind();
+  updateLabels();
+  seekAll(state.t);
+}
+
+function fpsOf(cam) { return state.cameras[cam]?.fps || 30; }
+function offset(cam) { return Number(state.cameras[cam].offset_ms || 0); }
+
+function setOffset(cam, ms) {
+  state.cameras[cam].offset_ms = Math.round(ms);
+  const input = document.querySelector(`input[data-cam="${cam}"]`);
+  if (input) input.value = state.cameras[cam].offset_ms;
+  const label = document.querySelector(`.off[data-cam="${cam}"]`);
+  if (label) label.textContent = `${state.cameras[cam].offset_ms} ms`;
+  seekAll(state.t);
+}
+
+function seekAll(t) {
+  state.t = Math.max(0, Math.min(t, state.duration));
+  $("timeline").value = state.t;
+  $("clock").textContent = (state.t/1000).toFixed(2) + " s";
+  for (const cam of state.order) {
+    const v = document.querySelector(`video[data-cam="${cam}"]`);
+    if (!v || !v.duration) continue;
+    const local = (state.t - offset(cam)) / 1000;
+    const clamped = Math.max(0, Math.min(local, v.duration - 0.001));
+    if (Math.abs(v.currentTime - clamped) > 0.02) v.currentTime = clamped;
+  }
+}
+
+function updateLabels() {
+  $("inLabel").textContent = (state.inMs/1000).toFixed(2);
+  $("outLabel").textContent = state.outMs == null ? "—" : (state.outMs/1000).toFixed(2);
+}
+
+function bind() {
+  $("timeline").addEventListener("input", e => seekAll(Number(e.target.value)));
+  $("play").addEventListener("click", toggle);
+  $("setIn").addEventListener("click", () => { state.inMs = state.t; updateLabels(); });
+  $("setOut").addEventListener("click", () => { state.outMs = Math.max(state.t, state.inMs + 200); updateLabels(); });
+  $("save").addEventListener("click", save);
+  $("auto").addEventListener("click", autoAssist);
+  document.querySelectorAll("button[data-act]").forEach(btn => {
+    btn.addEventListener("click", ev => {
+      ev.stopPropagation();
+      const cam = btn.dataset.cam;
+      const d = Number(btn.dataset.d);
+      if (btn.dataset.act === "frame") setOffset(cam, offset(cam) + d * (1000 / fpsOf(cam)));
+      else setOffset(cam, offset(cam) + d);
+    });
+  });
+  document.querySelectorAll("input[data-cam]").forEach(inp => {
+    inp.addEventListener("change", () => setOffset(inp.dataset.cam, Number(inp.value)));
+  });
+  window.addEventListener("keydown", ev => {
+    const cam = state.selected || "front";
+    if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+      ev.preventDefault();
+      const sign = ev.key === "ArrowLeft" ? -1 : 1;
+      if (ev.altKey) setOffset(cam, offset(cam) + sign);
+      else setOffset(cam, offset(cam) + sign * (ev.shiftKey ? 5 : 1) * (1000 / fpsOf(cam)));
+    } else if (ev.key === " ") { ev.preventDefault(); toggle(); }
+    else if (ev.key === "i" || ev.key === "I") { state.inMs = state.t; updateLabels(); }
+    else if (ev.key === "o" || ev.key === "O") { state.outMs = Math.max(state.t, state.inMs + 200); updateLabels(); }
+  });
+}
+
+function toggle() {
+  state.playing = !state.playing;
+  $("play").textContent = state.playing ? "Pause" : "Play";
+  state.last = performance.now();
+  if (state.playing) state.raf = requestAnimationFrame(tick);
+  else cancelAnimationFrame(state.raf);
+}
+
+function tick(now) {
+  if (!state.playing) return;
+  const dt = now - state.last;
+  state.last = now;
+  let next = state.t + dt;
+  const end = state.outMs ?? state.duration;
+  if (next > end) next = state.inMs;
+  seekAll(next);
+  state.raf = requestAnimationFrame(tick);
+}
+
+async function save() {
+  const body = { cameras: {}, in_ms: state.inMs, out_ms: state.outMs, duration_ms: state.duration };
+  for (const cam of state.order) body.cameras[cam] = { offset_ms: offset(cam) };
+  const res = await fetch("/api/sync", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body) });
+  $("status").textContent = res.ok ? "Saved sync.json" : "Save failed";
+}
+
+async function autoAssist() {
+  $("status").textContent = "Computing visual cross-correlation…";
+  const res = await fetch("/api/auto", { method:"POST" });
+  const data = await res.json();
+  if (!res.ok) { $("status").textContent = data.error || "Auto-assist failed"; return; }
+  for (const [cam, ms] of Object.entries(data.offsets || {})) setOffset(cam, ms);
+  $("status").textContent = data.note || "Applied auto offsets — please check visually.";
+}
+
+load().catch(err => { $("status").textContent = err.message; });
+</script>
+</body>
+</html>

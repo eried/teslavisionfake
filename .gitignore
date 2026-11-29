@@ -1,0 +1,46 @@
+# Local machine / Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.Python
+.DS_Store
+Thumbs.db
+*.log
+
+# User footage and generated reconstructions (keep the folders, not the data)
+input/**
+!input/.gitkeep
+!input/README.md
+work/
+logs/
+*.mp4
+*.mov
+*.MP4
+*.MOV
+
+# Downloaded third-party binaries
+tools/**
+!tools/.gitkeep
+!tools/README.md
+
+# Optional local exports and archives
+*.ply
+*.psht
+*.zip
+*.7z
+
+# Downloaded model weights
+*.pt
+*.onnx
+
+# Downloaded car models (licensed separately)
+models/*
+!models/README.md
+
+# Static GitHub Pages site (viewer + data + video) is committed on purpose
+!docs/
+!docs/**
+
+# Browser-automation scratch
+.playwright-mcp/

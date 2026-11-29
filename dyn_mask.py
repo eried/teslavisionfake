@@ -236,7 +236,8 @@ def number_tracks(dets: list[dict]) -> list[list[int]]:
 
 
 def apply_overrides(dets: list[dict], path: Path) -> int:
-    """Manual calls per clip: [{"cam": "back", "frames": [82, 93], "action": "mask"|"keep",
+    """Manual calls per clip, applied in order (later rules win):
+    [{"cam": "back" | "*", "time": [16.2, 18.4] (seconds) or "frames": [82, 93], "action": "keep"|"remove",
     "classes": ["car"] (optional), "note": "..."}]. Applied after the automatic rules."""
     if not path.exists():
         return 0
@@ -254,7 +255,8 @@ def apply_overrides(dets: list[dict], path: Path) -> int:
             if r.get("cam") not in (None, "*", d["cam"]):
                 continue
             lo, hi = r.get("frames", [0, 10 ** 9])
-            if not lo <= f <= hi or (r.get("classes") and d["cls"] not in r["classes"]):
+            t0, t1 = r.get("time", [-1e9, 1e9])          # seconds, survives a new fps
+            if not (lo <= f <= hi and t0 <= d["t"] <= t1) or (r.get("classes") and d["cls"] not in r["classes"]):
                 continue
             d["static"] = r["action"] == "keep"
             d["override"] = r.get("note", r["action"])

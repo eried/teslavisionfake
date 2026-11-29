@@ -25,7 +25,18 @@ import printable
 ROOT = Path(__file__).resolve().parent
 
 
-def build(chunk: Path, max_points: int = 600_000, out: Path | None = None, extras: bool = False) -> Path:
+def _write_cloud(path: Path, p: np.ndarray, rgb: np.ndarray) -> None:
+    with path.open("wb") as fh:
+        fh.write((f"ply\nformat binary_little_endian 1.0\nelement vertex {len(p)}\n"
+                  "property float x\nproperty float y\nproperty float z\n"
+                  "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n").encode())
+        rec = np.zeros(len(p), dtype=[("p", "<f4", 3), ("c", "u1", 3)])
+        rec["p"], rec["c"] = p, rgb
+        fh.write(rec.tobytes())
+
+
+def build(chunk: Path, max_points: int = 3_000_000, out: Path | None = None, extras: bool = False,
+          lite_points: int = 600_000) -> Path:
     out = out or (chunk / "11_explore")
     out.mkdir(parents=True, exist_ok=True)
     model = chunk / "03_sparse" / "0"
@@ -41,13 +52,10 @@ def build(chunk: Path, max_points: int = 600_000, out: Path | None = None, extra
     if len(p) > max_points:
         idx = np.random.default_rng(0).choice(len(p), max_points, replace=False)
         p, rgb = p[idx], rgb[idx]
-    with (out / "cloud.ply").open("wb") as fh:
-        fh.write((f"ply\nformat binary_little_endian 1.0\nelement vertex {len(p)}\n"
-                  "property float x\nproperty float y\nproperty float z\n"
-                  "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n").encode())
-        rec = np.zeros(len(p), dtype=[("p", "<f4", 3), ("c", "u1", 3)])
-        rec["p"], rec["c"] = p, rgb
-        fh.write(rec.tobytes())
+    _write_cloud(out / "cloud.ply", p, rgb)
+    lite = min(len(p), lite_points)
+    sel = np.random.default_rng(1).choice(len(p), lite, replace=False) if lite < len(p) else np.arange(len(p))
+    _write_cloud(out / "cloud_lite.ply", p[sel], rgb[sel])
     path = json.loads((chunk / "09_env" / "car_path.json").read_text(encoding="utf-8"))["frames"] \
         if (chunk / "09_env" / "car_path.json").exists() else []
     smooth = bool(path) and all("smooth_position_m" in f for f in path)
@@ -73,7 +81,8 @@ def build(chunk: Path, max_points: int = 600_000, out: Path | None = None, extra
             "credit": (cfg.get("anim") or {}).get("credit") or ""}), encoding="utf-8")
     try:
         import ground_texture
-        ground_texture.build(chunk, out / "ground.glb")
+        ground_texture.build(chunk, out / "ground.glb")                       # desktop / HD
+        ground_texture.build(chunk, out / "ground_lite.glb", max_texture=4096)  # phones
     except Exception as exc:  # noqa: BLE001
         print(f"ground texture skipped: {exc}")
     shutil.copy2(ROOT / "web" / "explore" / "index.html", out / "index.html")
@@ -96,7 +105,9 @@ def main() -> None:
     ap.add_argument("--site", type=Path, help="write a static site here (e.g. docs) incl. video + 3MF")
     ap.add_argument("--port", type=int, default=8768)
     a = ap.parse_args()
-    out = build(a.chunk, a.max_points, out=a.site, extras=bool(a.site))
+    import pipeline
+    mp = ((pipeline.load_yaml(ROOT / "config.yaml").get("anim") or {}).get("viewer_max_points")) or a.max_points
+    out = build(a.chunk, int(mp), out=a.site, extras=bool(a.site))
     if not a.no_serve:
         from sync_editor import serve_folder
         serve_folder(out, port=a.port)

@@ -23,10 +23,10 @@ import envmap
 LOGGER = logging.getLogger("ground_texture")
 
 
-def build(chunk: Path, out_glb: Path, texel_m: float = 0.1, mesh_step: int = 3, margin_m: float = 40.0,
+def build(chunk: Path, out_glb: Path, texel_m: float = 0.05, mesh_step: int = 3, margin_m: float = 40.0,
           cam_height_m: float = 1.30,
           cams=("front", "left_pillar", "right_pillar"),
-          max_dist_m: float = 28.0, gain: float = 1.6) -> Path:
+          max_dist_m: float = 28.0, gain: float = 1.6, max_texture: int = 16384) -> Path:
     import cv2
     import trimesh
     from PIL import Image
@@ -64,7 +64,8 @@ def build(chunk: Path, out_glb: Path, texel_m: float = 0.1, mesh_step: int = 3, 
     measured = valid.copy()
     valid = np.ones_like(valid)
 
-    # Texture grid over the (extended) height field.
+    # Texture grid over the (extended) height field (phones: max_texture 4096).
+    texel_m = max(texel_m, max(nx, ny) * cell / max_texture)
     W, Ht = int(nx * cell / texel_m), int(ny * cell / texel_m)
     gx = x0 + (np.arange(W) + 0.5) * texel_m
     gy = y0 + (np.arange(Ht) + 0.5) * texel_m

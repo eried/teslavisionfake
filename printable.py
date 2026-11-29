@@ -274,7 +274,8 @@ def rasterise(p: np.ndarray, rgb: np.ndarray, traj: np.ndarray, cell: float, cor
 
 
 def clean_heightfield(hf: dict, min_count: int = 2, spike_m: float = 1.5, fill_iters: int = 200,
-                      fill_max_m: float = 1.5, min_patch_m2: float = 3.0) -> dict:
+                      fill_max_m: float = 1.5, min_patch_m2: float = 3.0, keep_groups=None,
+                      remove_spikes: bool = True, remove_floaters: bool = True) -> dict:
     """Remove spikes / sparse cells, fill holes inside the corridor, smooth lightly."""
     from scipy import ndimage
     H = hf["height"].copy()
@@ -282,22 +283,54 @@ def clean_heightfield(hf: dict, min_count: int = 2, spike_m: float = 1.5, fill_i
     valid = np.isfinite(H) & (hf["count"] >= min_count)
     H[~valid] = np.nan
     stats = {"cells": int(hf["inside"].sum()), "observed": int(valid.sum())}
-    # Spikes: much higher than the median of their neighbourhood.
+    # Spikes: much higher (or lower) than the median of their neighbourhood.
     filled = np.where(valid, H, np.nanmedian(H) if valid.any() else 0)
     med = ndimage.median_filter(filled, size=5)
     spikes = valid & (np.abs(H - med) > spike_m)
-    H[spikes] = np.nan
-    valid &= ~spikes
-    stats["spikes_removed"] = int(spikes.sum())
     # Floaters: small isolated patches of measurements (night noise, glare).
-    lab, n = ndimage.label(valid, structure=np.ones((3, 3)))
+    rest = valid & ~spikes
+    lab, n = ndimage.label(rest, structure=np.ones((3, 3)))
+    small = np.zeros_like(rest)
     if n:
-        sizes = ndimage.sum(valid, lab, index=np.arange(1, n + 1))
+        sizes = ndimage.sum(rest, lab, index=np.arange(1, n + 1))
         min_cells = max(4, int(min_patch_m2 / hf["cell"] ** 2))
         small = np.isin(lab, np.flatnonzero(sizes < min_cells) + 1)
-        H[small] = np.nan
-        valid &= ~small
-        stats["floater_patches_removed"] = int((sizes < min_cells).sum())
+    # Every removal is recorded as a numbered group (S = spike, F = floater) so a
+    # person can review it and keep it (cleanup_overrides.json -> keep_groups).
+    groups = []
+    keep = set(keep_groups or [])
+    restore = np.zeros_like(valid)
+    for kind, mask in (("S", spikes), ("F", small)):
+        gl, gn = ndimage.label(mask, structure=np.ones((3, 3)))
+        if not gn:
+            continue
+        idx = ndimage.find_objects(gl)
+        info = []
+        for g in range(1, gn + 1):
+            sl = idx[g - 1]
+            m = gl[sl] == g
+            yy, xx = np.nonzero(m)
+            hv = H[sl][m]
+            info.append((int(m.sum()), g, sl, yy.mean() + sl[0].start, xx.mean() + sl[1].start,
+                         float(np.nanmedian(hv)), float(np.nanmax(hv)),
+                         float(np.nanmax(np.abs(hv - med[sl][m]))) if kind == "S" else 0.0))
+        info.sort(key=lambda r: (-r[0], r[3], r[4]))
+        for k, (cells, g, sl, cy, cx, zmed, zmax, dev) in enumerate(info, 1):
+            gid = f"{kind}{k}"
+            groups.append({"id": gid, "kind": "spike" if kind == "S" else "floater", "cells": cells,
+                           "area_m2": round(cells * hf["cell"] ** 2, 2),
+                           "x": round(float(hf["x0"] + (cx + 0.5) * hf["cell"]), 2),
+                           "y": round(float(hf["y0"] + (cy + 0.5) * hf["cell"]), 2),
+                           "z_med": round(zmed, 2), "z_max": round(zmax, 2), "jump_m": round(dev, 2),
+                           "bbox": [sl[0].start, sl[0].stop, sl[1].start, sl[1].stop]})
+            if gid in keep:
+                restore[sl] |= gl[sl] == g
+    removed = ((spikes if remove_spikes else False) | (small if remove_floaters else False)) & ~restore
+    H[removed] = np.nan
+    valid &= ~removed
+    stats["spikes_removed"] = int((spikes & ~restore).sum())
+    stats["floater_patches_removed"] = sum(1 for g in groups if g["kind"] == "floater" and g["id"] not in keep)
+    stats["groups_kept_by_review"] = sorted(keep & {g["id"] for g in groups})
     # Fill holes by iterative neighbour averaging (inside the corridor only).
     target = hf["inside"]
     known = valid.copy()
@@ -344,6 +377,7 @@ def clean_heightfield(hf: dict, min_count: int = 2, spike_m: float = 1.5, fill_i
     out["color"] = np.clip(Cf, 0, 255).astype(np.uint8)
     out["valid"] = known & target
     out["stats"] = stats
+    out["removals"] = groups
     return out
 
 
@@ -549,7 +583,8 @@ def preview(hf: dict, dest: Path) -> None:
 
 def build(chunk_dir: Path, cloud: Path | None = None, cell: float = 0.25, corridor: float = 20.0,
           length_mm: float = 180.0, base_mm: float = 3.0, z_exag: float = 1.0, palette: int = 0,
-          ref: str = "front", cam_height_m: float = 1.30, edits: Path | None = None) -> dict:
+          ref: str = "front", cam_height_m: float = 1.30, edits: Path | None = None, z_max_m: float = 12.0,
+          remove_spikes: bool = True, remove_floaters: bool = True) -> dict:
     out_dir = chunk_dir / "08_print"
     out_dir.mkdir(parents=True, exist_ok=True)
     params = {"cloud": str(cloud) if cloud else None, "cell": cell, "corridor": corridor, "length_mm": length_mm,
@@ -581,9 +616,12 @@ def build(chunk_dir: Path, cloud: Path | None = None, cell: float = 0.25, corrid
         "road_z": frame["road_z"], "ref": ref,
         "note": "ground = (world - origin) @ R.T * scale, then z -= road_z. x forward, y left, z up, metres."},
         indent=2), encoding="utf-8")
-    hf = rasterise(p, rgb, traj, cell=cell, corridor=corridor)
+    hf = rasterise(p, rgb, traj, cell=cell, corridor=corridor, z_max=z_max_m)
     hf["cam_height_m"] = cam_height_m
-    hf = clean_heightfield(hf)
+    ov = chunk_dir / "08_print" / "cleanup_overrides.json"
+    keep_groups = json.loads(ov.read_text(encoding="utf-8")).get("keep_groups", []) if ov.exists() else []
+    hf = clean_heightfield(hf, keep_groups=keep_groups, remove_spikes=remove_spikes, remove_floaters=remove_floaters)
+    (out_dir / "removals.json").write_text(json.dumps(hf.get("removals", []), indent=1), encoding="utf-8")
     write_grid_images(hf, out_dir)
     edits = edits or (out_dir / "edits.png")
     if edits.exists():

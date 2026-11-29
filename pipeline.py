@@ -1471,7 +1471,7 @@ def stage_dense(cfg: dict, chunk_id: str | None = None, force: bool = False, exp
         scene = dense_dir / "scene.mvs"
         run_cmd([str(iface), "-i", str(undist), "-o", str(scene),
                  "--image-folder", str(undist / "images")])
-        lvl = str(mesh_cfg.get("resolution_level") or 1)
+        lvl = str(mesh_cfg.get("resolution_level", 1))
         run_cmd([str(densify), str(scene), "--resolution-level", lvl, "-w", str(dense_dir)])
         dense_mvs = dense_dir / "scene_dense.mvs"
         dense_ply = dense_dir / "scene_dense.ply"

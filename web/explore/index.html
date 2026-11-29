@@ -70,6 +70,7 @@
     <label>Show ground <input id="sg" type="checkbox" checked></label>
     <label>Show points <input id="spt" type="checkbox" checked></label>
     <label>Show path <input id="sp" type="checkbox" checked></label>
+    <label>Show 10 m grid <input id="sgrid" type="checkbox"></label>
     <label>Show car <input id="sc" type="checkbox" checked></label>
   </div>
   <div id="pos"><label><span>Car position</span> <input id="cp" type="range" min="0" max="1000" value="120" aria-label="Car position"></label></div>
@@ -80,7 +81,7 @@
     <button id="top">Top</button>
     <div id="links"></div>
   </div>
-  <div id="help" class="muted">Drag / one finger = rotate · right-drag / two fingers = pan · wheel / pinch = zoom.<br>Units are metres; grid = 10 m.</div>
+  <div id="help" class="muted">Drag / one finger = rotate · right-drag / two fingers = pan · wheel / pinch = zoom.<br>Units are metres.</div>
   <div id="err"></div>
 </div>
 <div id="credit"></div>
@@ -106,7 +107,20 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 scene.add(new THREE.HemisphereLight(0xffffff, 0x303030, 1.2));
 const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(10, -20, 30); scene.add(sun);
-const grid = new THREE.GridHelper(600, 60, 0x333a44, 0x1d2228); grid.rotation.x = Math.PI / 2; scene.add(grid);
+// Night sky: a gradient sphere that is always centred on the camera, so it can
+// never be orbited into or block the view; distance fog fades the far ground.
+const HORIZON = 0x1a2130;
+scene.background = new THREE.Color(HORIZON);
+scene.fog = new THREE.Fog(HORIZON, 150, 700);
+const sky = new THREE.Mesh(new THREE.SphereGeometry(1500, 32, 16), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { top: { value: new THREE.Color(0x03050a) }, horizon: { value: new THREE.Color(HORIZON) } },
+  vertexShader: `varying vec3 vW; void main(){ vW = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader: `uniform vec3 top; uniform vec3 horizon; varying vec3 vW;
+    void main(){ float h = clamp(vW.z, 0.0, 1.0); gl_FragColor = vec4(mix(horizon, top, pow(h, 0.45)), 1.0); }`
+}));
+sky.renderOrder = -10; sky.frustumCulled = false; scene.add(sky);
+const grid = new THREE.GridHelper(600, 60, 0x333a44, 0x1d2228); grid.rotation.x = Math.PI / 2; grid.visible = false; scene.add(grid);
 
 let cloud, ground, cloudMat, pathLine, car, pathPts = [], headings = [], cum = [];
 
@@ -152,6 +166,14 @@ new GLTFLoader().load("ground.glb", g => {
     if (o.material.map) o.material.map.colorSpace = THREE.SRGBColorSpace; } });
   scene.add(ground);
 }, undefined, () => {});
+
+// Endless dark ground under everything, slightly below the lowest road point.
+if (pathPts.length) {
+  const zmin = Math.min(...pathPts.map(p => p.z)) - 1.3 - 0.6;
+  const outer = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), new THREE.MeshBasicMaterial({ color: 0x1a1b1e }));
+  outer.position.z = zmin; scene.add(outer);
+  grid.position.z = zmin + 0.02;
+}
 
 if (pathPts.length) {
   const g = new THREE.BufferGeometry().setFromPoints(pathPts.map(p => p.clone().setZ(p.z - 1.25)));
@@ -216,6 +238,7 @@ $("ps").oninput = () => cloudMat && (cloudMat.uniforms.size.value = +$("ps").val
 $("br").oninput = () => cloudMat && (cloudMat.uniforms.gain.value = +$("br").value);
 $("sp").onchange = () => pathLine && (pathLine.visible = $("sp").checked);
 $("sg").onchange = () => ground && (ground.visible = $("sg").checked);
+$("sgrid").onchange = () => { grid.visible = $("sgrid").checked; };
 $("spt").onchange = () => cloud && (cloud.visible = $("spt").checked);
 $("top").onclick = () => { const c = controls.target; camera.position.set(c.x, c.y - 1, c.z + 220); };
 $("chase").onclick = () => { if (!car) return; const h = car.rotation.z, p = car.position;
@@ -225,6 +248,7 @@ addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; cam
   renderer.setSize(innerWidth, innerHeight); cloudMat && (cloudMat.uniforms.scale.value = innerHeight / 2); });
 renderer.setAnimationLoop(() => {
   if (driving) { const v = (+$("cp").value + 1.2) % 1000; $("cp").value = v; placeCar(); followCar(); }
+  sky.position.copy(camera.position);
   controls.update(); renderer.render(scene, camera);
 });
 </script>

@@ -23,7 +23,8 @@ import envmap
 LOGGER = logging.getLogger("ground_texture")
 
 
-def build(chunk: Path, out_glb: Path, texel_m: float = 0.08, mesh_step: int = 2,
+def build(chunk: Path, out_glb: Path, texel_m: float = 0.1, mesh_step: int = 3, margin_m: float = 40.0,
+          cam_height_m: float = 1.30,
           cams=("front", "left_pillar", "right_pillar"),
           max_dist_m: float = 28.0, gain: float = 1.6) -> Path:
     import cv2
@@ -40,8 +41,30 @@ def build(chunk: Path, out_glb: Path, texel_m: float = 0.08, mesh_step: int = 2,
     images = [im for im in envmap.read_images_txt(model / "images.txt") if im["name"].split("/")[0] in cams]
     frames_dir, masks_dir = chunk / "01_frames", chunk / "02_masks"
 
-    # Texture grid over the height field extent.
+    # Extend the ground well beyond the measured corridor so the scene sits on a
+    # continuous surface: unseen ground follows the road's height profile (the
+    # driven path minus the camera mount height) and blends into measured banks.
+    pad = int(round(margin_m / cell))
+    H = np.pad(H, pad, constant_values=np.nan)
+    valid = np.pad(valid, pad, constant_values=False)
+    x0 -= pad * cell
+    y0 -= pad * cell
     ny, nx = H.shape
+    from scipy.spatial import cKDTree
+    trj = hf["traj"]
+    gxc = x0 + (np.arange(nx) + 0.5) * cell
+    gyc = y0 + (np.arange(ny) + 0.5) * cell
+    CX, CY = np.meshgrid(gxc, gyc)
+    _, ti = cKDTree(trj[:, :2]).query(np.c_[CX.ravel(), CY.ravel()])
+    road = (trj[ti, 2] - cam_height_m).reshape(ny, nx).astype(np.float32)
+    Hin = cv2.inpaint(np.where(valid, H, road).astype(np.float32), (~valid).astype(np.uint8), 5, cv2.INPAINT_NS)
+    dist = cv2.distanceTransform((~valid).astype(np.uint8), cv2.DIST_L2, 5) * cell
+    blend = np.exp(-dist / 6.0)
+    H = np.where(valid, H, road + (Hin - road) * blend).astype(np.float32)
+    measured = valid.copy()
+    valid = np.ones_like(valid)
+
+    # Texture grid over the (extended) height field.
     W, Ht = int(nx * cell / texel_m), int(ny * cell / texel_m)
     gx = x0 + (np.arange(W) + 0.5) * texel_m
     gy = y0 + (np.arange(Ht) + 0.5) * texel_m
@@ -117,7 +140,7 @@ def build(chunk: Path, out_glb: Path, texel_m: float = 0.08, mesh_step: int = 2,
     hole = (~seen).astype(np.uint8)
     tex = cv2.inpaint(tex, hole * 255, 4, cv2.INPAINT_TELEA) if hole.any() else tex
     far = cv2.distanceTransform(hole, cv2.DIST_L2, 5) * texel_m > 1.0
-    tex[far] = (22, 22, 24)
+    tex[far] = (26, 27, 30)   # never seen by a camera: dark night ground
     LOGGER.info("Ground texture %dx%d, %.0f%% of texels seen by a camera", W, Ht, 100 * seen.mean())
 
     # Mesh: height field on a coarser grid, UVs into the texture.

@@ -2,23 +2,55 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0f12">
 <title>Explore reconstruction</title>
 <link rel="icon" href="data:,">
 <style>
-  :root { color-scheme: dark; }
+  :root { color-scheme: dark; --bg:#16191ee6; --line:#2a2f36; --muted:#8b939c; --accent:#4cc38a; }
   html, body { margin: 0; height: 100%; background: #0d0f12; color: #e6e8ea; font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
-  #panel { position: fixed; top: 12px; left: 12px; background: #16191ecc; border: 1px solid #2a2f36; border-radius: 8px; padding: 12px 14px; width: 250px; backdrop-filter: blur(6px); }
-  #panel h1 { font-size: 14px; margin: 0 0 6px; }
-  #panel .muted { color: #8b939c; font-size: 12px; }
-  label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; }
-  input[type=range] { width: 120px; }
-  button { background: #262a30; color: #e6e8ea; border: 1px solid #2f343b; border-radius: 6px; padding: 6px 9px; cursor: pointer; margin-top: 8px; font: inherit; }
-  button.on { outline: 2px solid #4cc38a; }
-  #credit { position: fixed; right: 10px; bottom: 8px; color: #8b939c; font-size: 11px; }
+  canvas { display: block; touch-action: none; }
+  #panel { position: fixed; top: 12px; left: 12px; width: 260px; background: var(--bg); border: 1px solid var(--line);
+           border-radius: 10px; padding: 12px 14px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  #head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  #head h1 { font-size: 14px; margin: 0; }
+  #gear { display: none; }
+  .muted { color: var(--muted); font-size: 12px; }
+  label { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; }
+  input[type=range] { width: 130px; accent-color: var(--accent); }
+  input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
+  button, #links a { background: #262a30; color: #e6e8ea; border: 1px solid #2f343b; border-radius: 8px; padding: 6px 10px;
+           cursor: pointer; font: inherit; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+  button.on { outline: 2px solid var(--accent); outline-offset: -1px; }
+  #actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  #links { display: contents; }
+  #help { margin-top: 10px; }
   #err { color: #ff8b8b; margin-top: 6px; }
-  #links a { color: #7fb8ff; margin-right: 10px; }
-  #video { position: fixed; inset: 0; background: #000d; display: none; align-items: center; justify-content: center; }
-  #video video { max-width: 92vw; max-height: 88vh; }
+  #credit { position: fixed; right: 10px; bottom: 8px; color: var(--muted); font-size: 11px; }
+  #video { position: fixed; inset: 0; background: #000e; display: none; align-items: center; justify-content: center; z-index: 10; }
+  #video video { max-width: 96vw; max-height: 86vh; border-radius: 6px; }
+  #video .close { position: absolute; top: max(12px, env(safe-area-inset-top)); right: 12px; font-size: 18px; padding: 8px 14px; }
+
+  /* Phones / narrow screens: compact bottom bar, settings in a sheet. */
+  @media (max-width: 720px), (pointer: coarse) and (max-height: 520px) {
+    #panel { top: auto; left: 0; right: 0; bottom: 0; width: auto; border-radius: 14px 14px 0 0; border-width: 1px 0 0;
+             padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); }
+    #head h1 { font-size: 13px; }
+    #stats { font-size: 11px; }
+    #gear { display: inline-flex; padding: 6px 12px; font-size: 16px; }
+    #settings { display: none; }
+    #panel.open #settings { display: block; max-height: 40vh; overflow: auto; }
+    #pos { margin-top: 6px; }
+    #pos input { width: 100%; }
+    #pos label { display: block; margin-top: 4px; }
+    #pos label span { display: none; }
+    input[type=range] { height: 28px; }
+    #actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
+    #actions button, #links a { padding: 10px 2px; font-size: 13px; min-height: 42px; }
+    #help { display: none; }
+    #panel.open #help { display: block; }
+    #credit { display: none; }
+  }
 </style>
 <script type="importmap">
 { "imports": {
@@ -28,23 +60,31 @@
 </head>
 <body>
 <div id="panel">
-  <h1>Street reconstruction</h1>
-  <div class="muted" id="stats">Loading…</div>
-  <label>Point size <input id="ps" type="range" min="0.02" max="0.4" step="0.01" value="0.08"></label>
-  <label>Brightness <input id="br" type="range" min="0.5" max="4" step="0.1" value="1.8"></label>
-  <label>Show path <input id="sp" type="checkbox" checked></label>
-  <label>Show car <input id="sc" type="checkbox" checked></label>
-  <label>Car position <input id="cp" type="range" min="0" max="1000" value="120"></label>
-  <button id="drive">Drive</button>
-  <button id="top">Top view</button>
-  <button id="chase">Chase view</button>
-  <button id="spin">Auto-rotate</button>
-  <div id="links" class="muted" style="margin-top:8px"></div>
-  <div class="muted" style="margin-top:8px">Drag (or one finger) = rotate · right-drag / two fingers = pan · wheel / pinch = zoom.<br>Units are metres; grid = 10 m.</div>
+  <div id="head">
+    <div><h1>Street reconstruction</h1><div class="muted" id="stats">Loading…</div></div>
+    <button id="gear" aria-label="Settings">⚙</button>
+  </div>
+  <div id="settings">
+    <label>Point size <input id="ps" type="range" min="0.02" max="0.4" step="0.01" value="0.08"></label>
+    <label>Brightness <input id="br" type="range" min="0.5" max="4" step="0.1" value="1.8"></label>
+    <label>Show ground <input id="sg" type="checkbox" checked></label>
+    <label>Show points <input id="spt" type="checkbox" checked></label>
+    <label>Show path <input id="sp" type="checkbox" checked></label>
+    <label>Show car <input id="sc" type="checkbox" checked></label>
+  </div>
+  <div id="pos"><label><span>Car position</span> <input id="cp" type="range" min="0" max="1000" value="120" aria-label="Car position"></label></div>
+  <div id="actions">
+    <button id="drive">▶ Drive</button>
+    <button id="spin">⟳ Spin</button>
+    <button id="chase">Chase</button>
+    <button id="top">Top</button>
+    <div id="links"></div>
+  </div>
+  <div id="help" class="muted">Drag / one finger = rotate · right-drag / two fingers = pan · wheel / pinch = zoom.<br>Units are metres; grid = 10 m.</div>
   <div id="err"></div>
 </div>
 <div id="credit"></div>
-<div id="video"><video controls loop playsinline src=""></video></div>
+<div id="video"><button class="close" aria-label="Close video">✕</button><video controls loop playsinline src=""></video></div>
 <script type="module">
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -68,19 +108,22 @@ scene.add(new THREE.HemisphereLight(0xffffff, 0x303030, 1.2));
 const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(10, -20, 30); scene.add(sun);
 const grid = new THREE.GridHelper(600, 60, 0x333a44, 0x1d2228); grid.rotation.x = Math.PI / 2; scene.add(grid);
 
-let cloudMat, pathLine, car, pathPts = [], headings = [], cum = [];
+let cloud, ground, cloudMat, pathLine, car, pathPts = [], headings = [], cum = [];
 
 function err(m) { $("err").textContent = m; }
 
 // Optional extras shipped with the static site.
-for (const [file, label] of [["animation.mp4", "▶ Animation"], ["print.3mf", "Printable 3MF"]]) {
+for (const [file, label] of [["animation.mp4", "🎬 Video"], ["print.3mf", "⬇ 3MF"]]) {
   fetch(file, { method: "HEAD" }).then(r => { if (!r.ok) return;
     const a = document.createElement("a"); a.href = file; a.textContent = label;
     if (file.endsWith(".mp4")) a.onclick = e => { e.preventDefault(); const v = $("video");
       v.querySelector("video").src = file; v.style.display = "flex"; v.querySelector("video").play(); };
     $("links").appendChild(a); }).catch(() => {});
 }
-$("video").onclick = e => { if (e.target.id === "video") { e.currentTarget.style.display = "none"; e.currentTarget.querySelector("video").pause(); } };
+const closeVideo = () => { $("video").style.display = "none"; $("video").querySelector("video").pause(); };
+$("video").onclick = e => { if (e.target.id === "video") closeVideo(); };
+$("video").querySelector(".close").onclick = closeVideo;
+$("gear").onclick = () => { $("panel").classList.toggle("open"); $("gear").classList.toggle("on"); };
 
 const meta = await (await fetch("path.json")).json();
 pathPts = meta.positions.map(p => new THREE.Vector3(p[0], p[1], p[2]));
@@ -92,14 +135,23 @@ new PLYLoader().load("cloud.ply", geo => {
     uniforms: { size: { value: 0.08 }, gain: { value: 1.8 }, scale: { value: innerHeight / 2 } },
     vertexShader: `uniform float size; uniform float scale; varying vec3 vC;
       void main(){ vC = color; vec4 mv = modelViewMatrix * vec4(position,1.0);
-      gl_PointSize = size * scale / -mv.z; gl_Position = projectionMatrix * mv; }`,
+      gl_PointSize = clamp(size * scale / -mv.z, 1.0, 6.0); gl_Position = projectionMatrix * mv; }`,
     fragmentShader: `uniform float gain; varying vec3 vC;
       void main(){ vec2 d = gl_PointCoord - 0.5; if (dot(d,d) > 0.25) discard;
       gl_FragColor = vec4(min(vC * gain, 1.0), 1.0); }`,
     vertexColors: true });
-  scene.add(new THREE.Points(geo, cloudMat));
+  cloud = new THREE.Points(geo, cloudMat); scene.add(cloud);
   $("stats").textContent = `${geo.attributes.position.count.toLocaleString()} points (${meta.cloud_source}) · path ${cum[cum.length - 1].toFixed(0)} m`;
 }, undefined, e => err("cloud.ply: " + e));
+
+// Ground surface textured from the camera frames (night asphalt has few dense points).
+new GLTFLoader().load("ground.glb", g => {
+  ground = g.scene;   // authored in this scene's frame (z up, metres): no rotation
+  ground.traverse(o => { if (o.isMesh) { const m = o.material;
+    o.material = new THREE.MeshBasicMaterial({ map: m.map, side: THREE.DoubleSide });
+    if (o.material.map) o.material.map.colorSpace = THREE.SRGBColorSpace; } });
+  scene.add(ground);
+}, undefined, () => {});
 
 if (pathPts.length) {
   const g = new THREE.BufferGeometry().setFromPoints(pathPts.map(p => p.clone().setZ(p.z - 1.25)));
@@ -123,6 +175,7 @@ try {
     const longZ = size.z > size.x;   // glTF z = depth
     holder.rotation.z = (longZ ? -Math.PI / 2 : 0) + THREE.MathUtils.degToRad(carInfo.yaw_deg || 0);
     car = new THREE.Group(); car.add(holder); scene.add(car); placeCar();
+    if (matchMedia("(max-width: 720px)").matches) $("chase").click();   // phones: start close to the car
   });
 } catch { /* no car model */ }
 
@@ -162,6 +215,8 @@ $("cp").oninput = () => { placeCar(); followCar(); }; $("sc").onchange = placeCa
 $("ps").oninput = () => cloudMat && (cloudMat.uniforms.size.value = +$("ps").value);
 $("br").oninput = () => cloudMat && (cloudMat.uniforms.gain.value = +$("br").value);
 $("sp").onchange = () => pathLine && (pathLine.visible = $("sp").checked);
+$("sg").onchange = () => ground && (ground.visible = $("sg").checked);
+$("spt").onchange = () => cloud && (cloud.visible = $("spt").checked);
 $("top").onclick = () => { const c = controls.target; camera.position.set(c.x, c.y - 1, c.z + 220); };
 $("chase").onclick = () => { if (!car) return; const h = car.rotation.z, p = car.position;
   controls.target.set(p.x, p.y, p.z + 0.8);

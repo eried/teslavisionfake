@@ -50,9 +50,12 @@ def build(chunk: Path, max_points: int = 600_000, out: Path | None = None, extra
         fh.write(rec.tobytes())
     path = json.loads((chunk / "09_env" / "car_path.json").read_text(encoding="utf-8"))["frames"] \
         if (chunk / "09_env" / "car_path.json").exists() else []
+    smooth = bool(path) and all("smooth_position_m" in f for f in path)
     (out / "path.json").write_text(json.dumps({
-        "positions": [f["camera_position_m"] for f in path],
-        "headings": [f["heading_rad"] for f in path],
+        # Smoothed, speed-timed ego path (raw SfM keyframes zig-zag; one is an outlier).
+        "positions": [f["smooth_position_m" if smooth else "camera_position_m"] for f in path],
+        "headings": [f["smooth_heading_rad" if smooth else "heading_rad"] for f in path],
+        "smoothed": smooth,
         "cloud_source": cloud.name, "points": int(len(p))}), encoding="utf-8")
     import pipeline
     cfg = pipeline.load_yaml(ROOT / "config.yaml")
@@ -63,6 +66,11 @@ def build(chunk: Path, max_points: int = 600_000, out: Path | None = None, extra
         (out / "car.json").write_text(json.dumps({
             "yaw_deg": float((cfg.get("anim") or {}).get("car_yaw_deg") or 0),
             "credit": (cfg.get("anim") or {}).get("credit") or ""}), encoding="utf-8")
+    try:
+        import ground_texture
+        ground_texture.build(chunk, out / "ground.glb")
+    except Exception as exc:  # noqa: BLE001
+        print(f"ground texture skipped: {exc}")
     shutil.copy2(ROOT / "web" / "explore" / "index.html", out / "index.html")
     if extras:  # static site: also ship the video and the printable model
         for src, name in ((chunk / "10_anim" / "animation.mp4", "animation.mp4"),

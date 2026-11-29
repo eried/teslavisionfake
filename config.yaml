@@ -126,6 +126,8 @@ anim:
   # Suggested: Sketchfab "2025 Tesla Model Y" by BloxBloger (CC BY-NC, credit the author).
   car_model: models/model_y_2025.glb
   car_yaw_deg: 180    # the BloxBloger model faces -X
+  # Restyled + wheel-rigged export used by the web viewer (blender_anim.py --export-car).
+  viewer_car_model: models/model_y_rigged.glb
   # Attribution burned into the video (CC BY-NC requires crediting the author).
   credit: ""   # attribution lives in README.md
   color: "0.045,0.048,0.052"   # dark grey (Stealth Grey-like); "keep" = model's own paint

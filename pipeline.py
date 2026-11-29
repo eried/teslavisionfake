@@ -1802,6 +1802,16 @@ def run_stage(name: str, cfg: dict, cameras_cfg: dict, chunk_id: str | None, for
         pc = cfg.get("print") or {}
         for chunk in selected_chunks(cfg, chunk_id):
             printable.build(chunk_root(cfg, chunk["id"]), **{k: v for k, v in pc.items() if v is not None})
+    elif name == "remask":
+        import dyn_mask
+        for chunk in selected_chunks(cfg, chunk_id):
+            root = chunk_root(cfg, chunk["id"])
+            if not (root / "08_print" / "ground_frame.json").exists():
+                import printable
+                printable.build(root)
+            dyn_mask.run(root)
+            LOGGER.info("%s: masks now hide only moving road users; see 02_masks/vehicle_tracks.jpg. "
+                        "Override per clip in 02_masks/vehicle_overrides.json, then re-run dense.", chunk["id"])
     elif name == "explore":
         import explore
         from sync_editor import serve_folder
@@ -1838,6 +1848,7 @@ MENU = """
   E  Cleanup editor (paint delete / flatten, rebuild the print)
   M  Animation (Model Y matchmoved into the real video, real 360 reflections)
   X  Explore the 3D reconstruction in the browser
+  R  Re-mask: keep parked cars, hide only moving ones (after align; then re-run dense)
   A  Run default path (1–6, 8–10; skip mesh and replay)
   S  Status
   C  Choose chunk (currently: {chunk})
@@ -1847,7 +1858,7 @@ MENU = """
 STAGE_BY_KEY = {
     "1": "ingest", "2": "sync", "3": "range", "4": "frames", "5": "masks",
     "6": "align", "7": "dense", "8": "splat", "9": "preview", "10": "export",
-    "11": "replay", "s": "status", "h": "hudsync", "p": "print", "e": "clean", "m": "anim", "x": "explore",
+    "11": "replay", "s": "status", "h": "hudsync", "p": "print", "e": "clean", "m": "anim", "x": "explore", "r": "remask",
 }
 
 
@@ -1886,7 +1897,7 @@ def menu_loop(cfg: dict, cameras_cfg: dict, force: bool) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="TeslaCam → textured mesh / Gaussian splat pipeline")
     parser.add_argument("stage", nargs="?", default="menu",
-                        help="menu, ingest, sync, hudsync, range, print, clean, anim, explore, frames, masks, align, dense, splat, preview, export, replay, status, all")
+                        help="menu, ingest, sync, hudsync, range, remask, print, clean, anim, explore, frames, masks, align, dense, splat, preview, export, replay, status, all")
     parser.add_argument("--chunk", default="all", help="chunk_01 or all")
     parser.add_argument("--force", action="store_true", help="Redo a stage even if outputs exist")
     parser.add_argument("--no-pause", action="store_true")

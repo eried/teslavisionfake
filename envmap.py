@@ -265,9 +265,6 @@ def main() -> None:
     build(args.chunk, width=args.width, every=args.every)
 
 
-if __name__ == "__main__":
-    main()
-
 
 def smooth_car_path(chunk_dir: Path, sigma_frames: float = 2.0, outlier_m: float = 0.8) -> dict:
     """Add a smoothed ego trajectory to 09_env/car_path.json.
@@ -332,3 +329,7 @@ def smooth_car_path(chunk_dir: Path, sigma_frames: float = 2.0, outlier_m: float
     LOGGER.info("Smoothed ego path: %d outlier keyframe(s) replaced, mount pitch %.2f deg",
                 data["smoothing"]["outliers_replaced"], np.degrees(mount_pitch))
     return data
+
+
+if __name__ == "__main__":
+    main()

@@ -38,6 +38,7 @@ REF_CAM_OFFSET = Vector((1.85, 0.0, 1.30))
 # with --view dashcam against the real front-camera frame).
 ENV_ROT_SIGN, ENV_ROT_OFFSET = -1.0, 0.0
 HEADLIGHT_W = 400.0
+CAR_WHEELS = []
 CAR_HEIGHT_FROM = "path"  # "path": solved path height where the car is; "camera": flat road from our camera
 
 
@@ -66,6 +67,7 @@ def parse_args():
     ap.add_argument("--street-visible", action="store_true", help="render the street mesh directly")
     ap.add_argument("--exposure", type=float, default=1.5, help="film exposure (stops); night footage is dark")
     ap.add_argument("--no-render", action="store_true")
+    ap.add_argument("--export-car", type=Path, help="only export the restyled, wheel-rigged car as .glb")
     return ap.parse_args(argv)
 
 
@@ -398,10 +400,101 @@ def import_car(path: Path, yaw_deg: float, paint_rgb=None):
     print(f"[car] imported {len(meshes)} meshes, raw size {tuple(round(v, 3) for v in size)}, "
           f"scale {s:.4f}, long axis {'X' if rot == 0 else 'Y'}")
     _restyle_car(meshes, paint_rgb)
+    global CAR_WHEELS
+    CAR_WHEELS = rig_wheels(root, meshes)
     holder = bpy.data.objects.new("car_driver", None)
     bpy.context.collection.objects.link(holder)
     root.parent = holder
     return holder
+
+
+WHEEL_RADIUS = 0.36
+
+
+def rig_wheels(root, meshes):
+    """Give each wheel its own pivot so it can spin.
+
+    Tyres are found by material ("rubber"/"tyre"/"tire") and size; any mesh whose
+    vertices all sit inside a wheel's cylinder joins that wheel. Meshes that merge
+    the parts of all four wheels (common in downloaded models) are split per wheel.
+    Returns the pivot empties (rotate about their local Y to roll forward)."""
+    import bmesh
+    import numpy as np
+    bpy.context.view_layer.update()
+
+    def bbox(o):
+        pts = np.array([(o.matrix_world @ v.co)[:] for v in o.data.vertices])
+        return pts.min(0), pts.max(0)
+
+    tyres = []
+    for o in meshes:
+        names = " ".join(s.material.name.lower() for s in o.material_slots if s.material)
+        if not any(k in names for k in ("rubber", "tyre", "tire")):
+            continue
+        lo, hi = bbox(o)
+        size = hi - lo
+        if 0.4 < size[0] < 0.95 and 0.4 < size[2] < 0.95 and size[1] < 0.45:
+            tyres.append(((lo + hi) / 2, max(size[0], size[2]) / 2))
+    if len(tyres) < 4:
+        print(f"[car] wheel rig skipped: found {len(tyres)} tyres")
+        return []
+    tyres = sorted(tyres, key=lambda c: (c[0][0], c[0][1]))[:4]
+    centres = np.array([c for c, _ in tyres])
+    radius = float(np.median([r for _, r in tyres]))
+    global WHEEL_RADIUS
+    WHEEL_RADIUS = radius
+    pivots = []
+    for k, c in enumerate(centres):
+        e = bpy.data.objects.new(f"wheel_{k}", None)
+        bpy.context.collection.objects.link(e)
+        e.parent = root
+        e.location = c.tolist()
+        pivots.append(e)
+    bpy.context.view_layer.update()   # pivots' world matrices must be current before parenting
+
+    def attach(obj, pivot):
+        mw = obj.matrix_world.copy()
+        obj.parent = pivot
+        obj.matrix_parent_inverse = pivot.matrix_world.inverted()
+        obj.matrix_world = mw
+
+    def owner(P):
+        """Wheel index for each vertex, -1 if not inside any wheel cylinder."""
+        own = -np.ones(len(P), int)
+        for k, c in enumerate(centres):
+            d = np.hypot(P[:, 0] - c[0], P[:, 2] - c[2])
+            inside = (d < radius * 1.12) & (np.abs(P[:, 1] - c[1]) < 0.32)
+            own[inside & (own < 0)] = k
+        return own
+
+    for o in list(meshes):
+        if o.name not in bpy.data.objects:
+            continue
+        P = np.array([(o.matrix_world @ v.co)[:] for v in o.data.vertices])
+        own = owner(P)
+        if (own < 0).mean() > 0.02:
+            continue                      # body part, not (only) wheel
+        ks = np.unique(own[own >= 0])
+        if len(ks) == 1:
+            attach(o, pivots[ks[0]])
+            continue
+        # Split a merged multi-wheel mesh into one object per wheel.
+        for k in ks:
+            part = o.copy()
+            part.data = o.data.copy()
+            bpy.context.collection.objects.link(part)
+            bm = bmesh.new()
+            bm.from_mesh(part.data)
+            bm.verts.ensure_lookup_table()
+            drop = [v for v in bm.verts if own[v.index] != k]
+            bmesh.ops.delete(bm, geom=drop, context="VERTS")
+            bm.to_mesh(part.data)
+            bm.free()
+            attach(part, pivots[k])
+        bpy.data.objects.remove(o, do_unlink=True)
+    n = sum(len(p.children) for p in pivots)
+    print(f"[car] wheel rig: 4 pivots, {n} parts, radius {radius:.3f} m")
+    return pivots
 
 
 def _restyle_car(meshes, paint_rgb, paint_name: str | None = None):
@@ -640,13 +733,16 @@ def plate_shot(scene, car, rot_socket, env_image_user, frames, kf_fps: float, fp
         car.rotation_euler = Euler((0, -road_pitch, hd))  # nose follows the road slope
         car.keyframe_insert("location", frame=f)
         car.keyframe_insert("rotation_euler", frame=f)
+        for wpiv in CAR_WHEELS:   # roll: angle = distance / radius about the axle (local Y)
+            wpiv.rotation_euler = Euler((0, sc / WHEEL_RADIUS, 0))
+            wpiv.keyframe_insert("rotation_euler", frame=f)
         # Reflections: the 360 map captured nearest to where the car is now.
         jj = int(min(len(frames) - 1, round(j + min(wj, 1.0))))
         env_image_user.frame_offset = (jj + 1) - f
         env_image_user.keyframe_insert("frame_offset", frame=f)
         rot_socket.default_value = (0, 0, ENV_ROT_SIGN * H[jj] + ENV_ROT_OFFSET)
         rot_socket.keyframe_insert("default_value", frame=f)
-    for obj in (car, cam):
+    for obj in [car, cam] + list(CAR_WHEELS):
         if obj.animation_data and obj.animation_data.action:
             _set_linear(obj.animation_data.action)
     scene.frame_start, scene.frame_end = 1, n_out
@@ -715,6 +811,16 @@ def main():
         # its reflections (the heightfield looks blocky seen directly).
         street.is_shadow_catcher = True
     rgb = tuple(float(x) for x in a.color.split(","))
+    if a.export_car:
+        clear_scene()
+        holder = import_car(a.car, a.car_yaw, None if a.keep_paint else rgb)
+        bpy.ops.object.select_all(action="DESELECT")
+        for o in [holder] + list(holder.children_recursive):
+            o.select_set(True)
+        bpy.ops.export_scene.gltf(filepath=str(a.export_car), export_format="GLB", use_selection=True,
+                                  export_apply=True, export_yup=True)
+        print(f"[car] exported rigged car to {a.export_car}")
+        return
     if a.car:
         car = import_car(a.car, a.car_yaw, None if a.keep_paint else rgb)
     elif a.car_style == "modely":

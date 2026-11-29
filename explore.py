@@ -59,12 +59,17 @@ def build(chunk: Path, max_points: int = 600_000, out: Path | None = None, extra
         "cloud_source": cloud.name, "points": int(len(p))}), encoding="utf-8")
     import pipeline
     cfg = pipeline.load_yaml(ROOT / "config.yaml")
-    car = (cfg.get("anim") or {}).get("car_model")
+    ac = cfg.get("anim") or {}
+    rigged = ac.get("viewer_car_model")
+    rigged = (ROOT / rigged) if rigged and not Path(rigged).is_absolute() else (Path(rigged) if rigged else None)
+    car = str(rigged) if rigged and rigged.exists() else ac.get("car_model")
     car_path = (ROOT / car) if car and not Path(car).is_absolute() else (Path(car) if car else None)
     if car_path and car_path.exists() and car_path.suffix.lower() == ".glb":
         shutil.copy2(car_path, out / "car.glb")
         (out / "car.json").write_text(json.dumps({
-            "yaw_deg": float((cfg.get("anim") or {}).get("car_yaw_deg") or 0),
+            # the rigged export is already normalised (front = +X, metres, on the ground)
+            "yaw_deg": 0.0 if (rigged and rigged.exists()) else float(ac.get("car_yaw_deg") or 0),
+            "rigged": bool(rigged and rigged.exists()),
             "credit": (cfg.get("anim") or {}).get("credit") or ""}), encoding="utf-8")
     try:
         import ground_texture

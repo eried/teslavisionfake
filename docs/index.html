@@ -87,12 +87,12 @@
     <button id="gear" aria-label="Settings">⚙</button>
   </div>
   <div id="settings">
-    <label>Point size <input id="ps" type="range" min="0.02" max="2" step="0.01" value="0.8"></label>
-    <label>Point brightness <input id="br" type="range" min="0.5" max="4" step="0.1" value="2.1"></label>
-    <label>Ground brightness <input id="gb" type="range" min="0.03" max="1.5" step="0.01" value="0.18"></label>
-    <label>Vignette <input id="vg" type="range" min="0" max="1" step="0.05" value="0.15"></label>
-    <label>Glow (bloom) <input id="bl" type="range" min="0" max="2" step="0.05" value="0.4"></label>
-    <label>Car reflections <input id="rf" type="range" min="0" max="6" step="0.1" value="3"></label>
+    <label>Point size <input id="ps" type="range" min="0.02" max="2" step="0.01" value="0.11"></label>
+    <label>Point brightness <input id="br" type="range" min="0.5" max="4" step="0.1" value="1"></label>
+    <label>Ground brightness <input id="gb" type="range" min="0.03" max="1.5" step="0.01" value="0.26"></label>
+    <label>Vignette <input id="vg" type="range" min="0" max="1" step="0.05" value="0.3"></label>
+    <label>Glow (bloom) <input id="bl" type="range" min="0" max="2" step="0.05" value="0.55"></label>
+    <label>Car reflections <input id="rf" type="range" min="0" max="6" step="0.1" value="5.5"></label>
     <label>HD (more points, sharper ground) <input id="hd" type="checkbox"></label>
     <label>Show ground <input id="sg" type="checkbox" checked></label>
     <label id="sfl" hidden title="Ground no camera saw (estimated, muted colour)">Show filler (estimated ground) <input id="sfill" type="checkbox" checked></label>
@@ -390,18 +390,27 @@ function makeCarLights(model, holder) {
   model.traverse(o => { if (o.isMesh && /back_red_light/i.test(o.material?.name || "")) {
     const b = new THREE.Box3().setFromObject(o); rearX += (b.min.x + b.max.x) / 2; nRear++; } });
   const fwd = nRear && rearX / nRear > (box.min.x + box.max.x) / 2 ? -1 : 1;   // +X is the front unless the tail lights say otherwise
-  const front = fwd > 0 ? box.max.x : box.min.x, back = fwd > 0 ? box.min.x : box.max.x;
-  const yL = box.max.y - 0.18, yR = box.min.y + 0.18, z0 = box.min.z;
+  // Anchor the glows on the lamp meshes themselves (the overall box includes the mirrors).
+  const midX0 = (box.min.x + box.max.x) / 2, Bf = new THREE.Box3(), Br = new THREE.Box3();
+  model.traverse(o => { if (!o.isMesh || !/front_white_light|headlight|back_red_light/i.test(o.material?.name || "")) return;
+    const b = new THREE.Box3().setFromObject(o); ((b.min.x + b.max.x) / 2 - midX0) * fwd > 0 ? Bf.union(b) : Br.union(b); });
+  if (Bf.isEmpty()) Bf.set(new THREE.Vector3(fwd > 0 ? box.max.x - 0.3 : box.min.x, box.min.y + 0.3, box.min.z + 0.6),
+                          new THREE.Vector3(fwd > 0 ? box.max.x : box.min.x + 0.3, box.max.y - 0.3, box.min.z + 0.8));
+  if (Br.isEmpty()) Br.set(new THREE.Vector3(fwd > 0 ? box.min.x : box.max.x - 0.3, box.min.y + 0.3, box.min.z + 0.9),
+                          new THREE.Vector3(fwd > 0 ? box.min.x + 0.3 : box.max.x, box.max.y - 0.3, box.min.z + 1.0));
+  const front = fwd > 0 ? Bf.max.x : Bf.min.x, back = fwd > 0 ? Br.min.x : Br.max.x, z0 = box.min.z;
+  const ends = (B, inward) => [B.max.y - inward * (B.max.y - B.min.y), B.min.y + inward * (B.max.y - B.min.y)];
+  const [hL, hR] = ends(Bf, 0.1), [tL, tR] = ends(Br, 0.06), [bfL, bfR] = ends(Bf, 0.03), [brL, brR] = ends(Br, 0.02);
+  const zF = (Bf.min.z + Bf.max.z) / 2, zR = Br.max.z - 0.25 * (Br.max.z - Br.min.z), xF = front - 0.2 * fwd, xR = back + 0.2 * fwd;
   const glow = glowTexture([[0, "rgba(255,255,255,1)"], [0.25, "rgba(255,255,255,0.6)"], [1, "rgba(255,255,255,0)"]]);
   const sprite = (x, y, z, color, size) => { const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color,
       blending: THREE.AdditiveBlending, depthWrite: false, fog: false, transparent: true }));
     sp.position.set(x, y, z); sp.scale.setScalar(size); car.add(sp); return sp; };
-  const inset = 0.08 * fwd;
   const L = {
-    head: [sprite(front - inset, yL, z0 + 0.72, 0xfff4e0, 0.7), sprite(front - inset, yR, z0 + 0.72, 0xfff4e0, 0.7)],
-    tail: [sprite(back + inset, yL, z0 + 0.95, 0xff1a1a, 0.45), sprite(back + inset, yR, z0 + 0.95, 0xff1a1a, 0.45)],
-    blinkL: [sprite(front - inset, yL + 0.05, z0 + 0.68, 0xffa020, 0.5), sprite(back + inset, yL + 0.05, z0 + 0.92, 0xffa020, 0.5)],
-    blinkR: [sprite(front - inset, yR - 0.05, z0 + 0.68, 0xffa020, 0.5), sprite(back + inset, yR - 0.05, z0 + 0.92, 0xffa020, 0.5)],
+    head: [sprite(xF, hL, zF, 0xfff4e0, 0.45), sprite(xF, hR, zF, 0xfff4e0, 0.45)],
+    tail: [sprite(xR, tL, zR, 0xff1a1a, 0.3), sprite(xR, tR, zR, 0xff1a1a, 0.3)],
+    blinkL: [sprite(xF, bfL, zF, 0xffa020, 0.35), sprite(xR, brL, zR, 0xffa020, 0.35)],
+    blinkR: [sprite(xF, bfR, zF, 0xffa020, 0.35), sprite(xR, brR, zR, 0xffa020, 0.35)],
   };
   // Headlight beam on the road: an additive fan in front of the car.
   const c = document.createElement("canvas"); c.width = 256; c.height = 128;
@@ -415,7 +424,7 @@ function makeCarLights(model, holder) {
   const beamTex = new THREE.CanvasTexture(c); beamTex.colorSpace = THREE.SRGBColorSpace;
   const beam = new THREE.Mesh(new THREE.PlaneGeometry(26, 13), new THREE.MeshBasicMaterial({ map: beamTex,
     blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, fog: false }));
-  beam.position.set(front + fwd * 13, (yL + yR) / 2, z0 + 0.06);
+  beam.position.set(front + fwd * 13, (Bf.min.y + Bf.max.y) / 2, z0 + 0.06);
   if (fwd < 0) beam.rotation.z = Math.PI;
   car.add(beam); L.beam = beam;
   // Lamp materials glow too.
@@ -438,7 +447,7 @@ function updateCarLights() {
   const blink = Math.floor(performance.now() / 333) % 2 === 0;   // ~1.5 Hz
   const L = carLights;
   L.head.forEach(s => s.visible = on); L.beam.visible = on;
-  L.tail.forEach(s => { s.visible = on; s.scale.setScalar(brake ? 0.9 : 0.45); s.material.opacity = brake ? 1 : 0.6; });
+  L.tail.forEach(s => { s.visible = on; s.scale.setScalar(brake ? 0.6 : 0.3); s.material.opacity = brake ? 1 : 0.6; });
   L.blinkL.forEach(s => s.visible = on && bl && blink);
   L.blinkR.forEach(s => s.visible = on && br && blink);
   L.mats.head.forEach(mt => { mt.emissive.setHex(0xfff4e0); mt.emissiveIntensity = on ? 2.5 : 0; });
@@ -501,7 +510,10 @@ var presetSettings = null, presetApplied = false;
 fetch("preset.json").then(r => r.ok ? r.json() : null).then(p => { presetSettings = p; applyPreset(); }).catch(() => {});
 function applyPreset() {
   if (presetApplied || !presetSettings || (!car && carExpected)) return;
-  presetApplied = true; applySettings(presetSettings);
+  presetApplied = true;
+  const p = JSON.parse(JSON.stringify(presetSettings));
+  if (isPhone && p.inputs) { delete p.inputs.hd; delete p.inputs.bl; }   // phones keep light assets, no bloom
+  applySettings(p);
 }
 $("cp").oninput = () => { placeCar(); followCar(); }; $("sc").onchange = placeCar;
 $("ps").oninput = () => cloudMat && (cloudMat.uniforms.size.value = +$("ps").value);

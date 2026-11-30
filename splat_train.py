@@ -41,7 +41,7 @@ def load_frame(chunk: Path):
     return np.array(gf["R"]), np.array(gf["origin"]), float(gf["scale"]), float(gf["road_z"])
 
 
-def load_views(chunk: Path, max_w: int):
+def load_views(chunk: Path, max_w: int, cams_keep: list | None = None):
     und = chunk / "04_dense" / "undistorted"
     cams = envmap.read_cameras_txt(und / "sparse" / "cameras.txt")
     ims = envmap.read_images_txt(und / "sparse" / "images.txt")
@@ -49,6 +49,8 @@ def load_views(chunk: Path, max_w: int):
     zr = np.array([0, 0, rz])
     views = []
     for im in ims:
+        if cams_keep and im["name"].split("/")[0] not in cams_keep:
+            continue
         cam = cams[im["camera_id"]]
         img = cv2.imread(str(und / "images" / im["name"]))
         if img is None:
@@ -134,6 +136,53 @@ def ground_seed(chunk: Path, C: np.ndarray, corridor: float, spacing: float = 0.
     return pts[keep], cols[keep]
 
 
+def ground_depth_maps(chunk: Path, views, cloud: np.ndarray, ds: int = 8, cell: float = 0.25):
+    """Coarse per-view depth of the ground surface (ray-marched heightfield from the
+    textured ground mesh), with pixels masked where the dense cloud shows something
+    in front of the ground (cars, banks, trees). Metres, camera z. 0 = no target."""
+    g = ground_seed(chunk, np.array([v["C"] for v in views]), corridor=60.0, spacing=0.15)
+    if g is None:
+        return None
+    gp = g[0]
+    x0, y0 = gp[:, 0].min(), gp[:, 1].min()
+    ix = ((gp[:, 0] - x0) / cell).astype(int)
+    iy = ((gp[:, 1] - y0) / cell).astype(int)
+    nx, ny = ix.max() + 1, iy.max() + 1
+    Hs = np.zeros((ny, nx)); Hn = np.zeros((ny, nx))
+    np.add.at(Hs, (iy, ix), gp[:, 2]); np.add.at(Hn, (iy, ix), 1)
+    H = np.where(Hn > 0, Hs / np.maximum(Hn, 1), np.nan).astype(np.float32)
+    hole = np.isnan(H)
+    H = cv2.inpaint(np.nan_to_num(H, nan=float(np.nanmedian(H))), hole.astype(np.uint8), 3, cv2.INPAINT_NS)
+    T = np.geomspace(0.6, 45.0, 180).astype(np.float32)
+    for v in views:
+        h, w = v["h"] // ds, v["w"] // ds
+        K, R, t = v["K"], v["V"][:3, :3], v["V"][:3, 3]
+        C = -R.T @ t
+        uu, vv = np.meshgrid((np.arange(w) + 0.5) * ds, (np.arange(h) + 0.5) * ds)
+        rc = np.stack([(uu - K[0, 2]) / K[0, 0], (vv - K[1, 2]) / K[1, 1], np.ones_like(uu)], -1).reshape(-1, 3)
+        rw = rc @ R                     # = (R^T rc^T)^T, world direction per unit camera depth
+        P = C[None, None] + rw[:, None] * T[None, :, None]      # (M, S, 3), T is camera depth
+        gx = np.clip(((P[..., 0] - x0) / cell).astype(int), 0, nx - 1)
+        gy = np.clip(((P[..., 1] - y0) / cell).astype(int), 0, ny - 1)
+        below = P[..., 2] < H[gy, gx]
+        first = np.where(below.any(1), below.argmax(1), -1)
+        D = np.where(first > 0, T[np.maximum(first, 0)], 0).astype(np.float32)
+        # occluders from the dense cloud (z-buffer at the same coarse grid)
+        Xc = cloud @ R.T + t
+        ok = Xc[:, 2] > 0.5
+        u = (K[0, 0] * Xc[ok, 0] / Xc[ok, 2] + K[0, 2]) / ds
+        q = (K[1, 1] * Xc[ok, 1] / Xc[ok, 2] + K[1, 2]) / ds
+        z = Xc[ok, 2]
+        m = (u >= 0) & (u < w) & (q >= 0) & (q < h)
+        zb = np.full(h * w, np.inf, np.float32)
+        np.minimum.at(zb, (q[m].astype(int) * w + u[m].astype(int)), z[m])
+        D[(zb < D - 0.8) | (D > 40)] = 0
+        v["gdepth"] = torch.from_numpy(D.reshape(h, w))
+    n_ok = np.mean([float((v["gdepth"] > 0).float().mean()) for v in views])
+    print(f"ground depth: {n_ok * 100:.0f}% of coarse pixels have a road / terrain depth target")
+    return ds
+
+
 def ssim(a, b):
     """a, b: [B,3,H,W] in 0..1."""
     w = torch.tensor(cv2.getGaussianKernel(11, 1.5)[:, 0], dtype=a.dtype, device=a.device)
@@ -159,6 +208,34 @@ def write_splat(path: Path, means, scales, quats, rgb, alpha, order):
     path.write_bytes(rec.tobytes())
 
 
+def write_spz(path: Path, means, log_scales, quats_wxyz, logit_alpha, sh0, shN, order):
+    """Niantic SPZ (legacy v2 layout, gzip): ~10x smaller than .splat and keeps
+    the view-dependent colour (SH degree 1). Coordinates are written as they are."""
+    import gzip
+    import struct
+    n = len(order)
+    sh_deg = 1 if shN is not None and shN.shape[1] >= 3 else 0
+    head = struct.pack("<IIIBBBB", 0x5053474E, 2, n, sh_deg, 12, 0, 0)
+    P = np.round(means[order].astype(np.float64) * 4096).astype(np.int64)
+    if np.abs(P).max() >= (1 << 23):
+        raise ValueError("scene too large for 24-bit SPZ positions")
+    P &= 0xFFFFFF
+    pos = np.stack([P & 0xFF, (P >> 8) & 0xFF, (P >> 16) & 0xFF], -1).astype(np.uint8).reshape(n, 9)
+    a = np.clip(np.round(1 / (1 + np.exp(-logit_alpha[order])) * 255), 0, 255).astype(np.uint8)
+    col = np.clip(np.round(sh0[order] * (0.15 * 255) + 127.5), 0, 255).astype(np.uint8)
+    sc = np.clip(np.round((log_scales[order] + 10) * 16), 0, 255).astype(np.uint8)
+    q = quats_wxyz[order] / np.linalg.norm(quats_wxyz[order], axis=1, keepdims=True)
+    q = q * np.where(q[:, :1] < 0, -1, 1)            # w >= 0
+    rot = np.clip(np.round(q[:, 1:] * 127.5 + 127.5), 0, 255).astype(np.uint8)   # x, y, z
+    blocks = [head, pos.tobytes(), a.tobytes(), col.tobytes(), sc.tobytes(), rot.tobytes()]
+    if sh_deg:
+        v = shN[order][:, :3, :].reshape(n, 9)       # coefficient-major, channel inner
+        qv = np.round(v * 128) + 128
+        qv = (qv + 4) // 8 * 8                        # 5-bit buckets like the reference encoder
+        blocks.append(np.clip(qv, 0, 255).astype(np.uint8).tobytes())
+    path.write_bytes(gzip.compress(b"".join(blocks), compresslevel=9))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("chunk", type=Path)
@@ -172,6 +249,11 @@ def main() -> None:
     ap.add_argument("--debug", action="store_true")
     ap.add_argument("--cams", default="", help="comma list of views to train on (default all)")
     ap.add_argument("--init-opacity", type=float, default=0.1)
+    ap.add_argument("--depth-weight", type=float, default=0.3, help="ground depth supervision (0 = off)")
+    ap.add_argument("--needle-weight", type=float, default=0.05)
+    ap.add_argument("--holdout", type=int, default=0, help="score every Nth frame (not trained on)")
+    ap.add_argument("--tag", default="", help="name for the results line in 12_splat/results.txt")
+    ap.add_argument("--out", default="", help="output folder inside the chunk (default 12_splat)")
     a = ap.parse_args()
 
     from gsplat import rasterization
@@ -180,13 +262,25 @@ def main() -> None:
     torch.manual_seed(0)
     random.seed(0)
     dev = "cuda"
-    out = a.chunk / "12_splat"
+    out = a.chunk / (a.out or "12_splat")
     (out / "preview").mkdir(parents=True, exist_ok=True)
-    views = load_views(a.chunk, a.max_w)
-    if a.cams:
-        views = [v for v in views if v["cam"] in a.cams.split(",")]
+    views = load_views(a.chunk, a.max_w, a.cams.split(",") if a.cams else None)
+    test = []
+    if a.holdout:
+        # every Nth frame (all cameras of that frame) is kept out of training and scored at the end
+        fr = lambda v: int(Path(v["name"]).stem)
+        test = [v for v in views if fr(v) % a.holdout == 0]
+        views = [v for v in views if fr(v) % a.holdout != 0]
+        print(f"holdout: {len(test)} test views")
     print(f"{len(views)} views")
     pts, cols = init_points(a.chunk, views, a.init, a.corridor)
+    ds = None
+    if a.depth_weight > 0:
+        xyz_, _ = printable.read_ply_points(a.chunk / "04_dense" / "dense.ply")
+        Rg, o_, s_, rz_ = load_frame(a.chunk)
+        cl = printable.to_ground(xyz_[::12], {"R": Rg, "origin": o_, "scale": s_, "road_z": rz_}).astype(np.float32)
+        ds = ground_depth_maps(a.chunk, views, cl)
+        del xyz_, cl
     from scipy.spatial import cKDTree
     d, _ = cKDTree(pts).query(pts, k=4)
     dist = np.sqrt((d[:, 1:] ** 2).mean(1)).clip(0.01, 1.0)
@@ -196,11 +290,14 @@ def main() -> None:
     ctr = Cs.mean(0)
     L = float(np.linalg.norm(Cs - ctr, axis=1).max())
     print(f"normalise: centre {ctr.round(1)}, scale {L:.1f} m per unit")
-    for v in views:
+    for v in views + test:
         V = v["V"].copy()
         V[:3, 3] = (V[:3, 3] + V[:3, :3] @ ctr) / L     # x_c = R (X_n L + ctr) + t  ->  x_c / L
         v["V"] = V.astype(np.float32)
     pts = ((pts - ctr) / L).astype(np.float32)
+    for v in views:
+        if "gdepth" in v:
+            v["gdepth"] = v["gdepth"] / L
     dist = dist / L
     N = len(pts)
     nsh = (a.sh + 1) ** 2
@@ -250,7 +347,11 @@ def main() -> None:
         img, alpha, info = rasterization(params["means"], params["quats"], torch.exp(params["scales"]),
                                          torch.sigmoid(params["opacities"]), colors, Vm, Km, v["w"], v["h"],
                                          sh_degree=sh_deg, near_plane=0.2 / L, far_plane=500.0 / L,
-                                         packed=False, absgrad=False, rasterize_mode="antialiased")
+                                         packed=False, absgrad=False, rasterize_mode="antialiased",
+                                         render_mode="RGB+ED" if ds else "RGB")
+        depth = None
+        if ds:
+            img, depth = img[..., :3], img[..., 3]
         ci = torch.tanh(cc[idx]) * 0.5          # bounded per-image colour correction
         M = torch.eye(3, device=dev) + ci[:, :3]
         img = (img @ M.T + ci[:, 3] * 0.2).clamp(0, 1)
@@ -258,12 +359,23 @@ def main() -> None:
         l1 = ((img - gt).abs() * valid).sum() / (valid.sum() * 3 + 1)
         ss = (ssim(img.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2)) * valid.permute(0, 3, 1, 2)).sum() / (valid.sum() * 3 + 1)
         loss = 0.8 * l1 + 0.2 * (1 - ss)
+        if depth is not None and "gdepth" in v:
+            gd = v["gdepth"].to(dev)
+            dr = F.adaptive_avg_pool2d(depth[None], gd.shape)[0, 0]
+            m_ = gd > 0
+            if m_.any():
+                rel = ((dr[m_] - gd[m_]).abs() / gd[m_]).clamp(max=1.0)
+                loss = loss + a.depth_weight * rel.mean()
         # MCMC regularisers
         vis = info["radii"] > 0
         vis = (vis.all(-1) if vis.dim() == 3 else vis).any(0)
         nv = vis.sum().clamp(min=1)
         loss = loss + 0.01 * (torch.sigmoid(params["opacities"]) * vis).sum() / nv                     + 0.01 * (torch.exp(params["scales"]).mean(1) * vis).sum() / nv
         loss = loss + 1e-3 * cc.pow(2).mean()
+        # anti-needle: one long axis and two short ones (ray-aligned streaks on the road)
+        sv = torch.sort(params["scales"], dim=1, descending=True).values
+        needle = F.relu(sv[:, 0] - sv[:, 1] - math.log(4.0))
+        loss = loss + a.needle_weight * (needle * vis).sum() / nv
         if not torch.isfinite(loss):
             for o_ in opt.values():
                 o_.zero_grad(set_to_none=True)
@@ -309,9 +421,40 @@ def main() -> None:
                                       torch.from_numpy(v["V"]).to(dev)[None], torch.from_numpy(v["K"]).to(dev)[None],
                                       v["w"], v["h"], sh_degree=a.sh, near_plane=0.2 / L, far_plane=500.0 / L)
             r = (img[0].clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)
-            both = np.concatenate([v["rgb"].numpy(), r], 1)
+            # same view from 1.5 m higher and 1.5 m to the left (like a chase camera)
+            Vo = v["V"].copy()
+            Vo[:3, 3] += np.array([1.5, 1.5, 0.0], np.float32) / L
+            img2, _, _ = rasterization(params["means"], params["quats"], torch.exp(params["scales"]),
+                                       torch.sigmoid(params["opacities"]), colors,
+                                       torch.from_numpy(Vo).to(dev)[None], torch.from_numpy(v["K"]).to(dev)[None],
+                                       v["w"], v["h"], sh_degree=a.sh, near_plane=0.2 / L, far_plane=500.0 / L)
+            r2 = (img2[0].clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)
+            both = np.concatenate([v["rgb"].numpy(), r, r2], 1)
             cv2.imwrite(str(out / "preview" / (v["name"].replace("/", "_"))), cv2.cvtColor(both, cv2.COLOR_RGB2BGR))
 
+        psnrs = []
+        for v in test:
+            colors = torch.cat([params["sh0"], params["shN"]], 1)
+            img, _, _ = rasterization(params["means"], params["quats"], torch.exp(params["scales"]),
+                                      torch.sigmoid(params["opacities"]), colors,
+                                      torch.from_numpy(v["V"]).to(dev)[None], torch.from_numpy(v["K"]).to(dev)[None],
+                                      v["w"], v["h"], sh_degree=a.sh, near_plane=0.2 / L, far_plane=500.0 / L)
+            gt = v["rgb"].to(dev).float() / 255
+            m = v["valid"].to(dev).float()[..., None]
+            # exposure differs per frame: fit a per-image gain/offset before scoring (fair to all runs)
+            x, y = img[0][m[..., 0] > 0], gt[m[..., 0] > 0]
+            A = torch.stack([x, torch.ones_like(x)], -1)
+            sol = torch.linalg.lstsq(A.reshape(-1, 2), y.reshape(-1, 1)).solution
+            pred = (img[0] * sol[0] + sol[1]).clamp(0, 1)
+            mse = (((pred - gt) ** 2) * m).sum() / (m.sum() * 3)
+            psnrs.append(float(-10 * torch.log10(mse)))
+        if psnrs:
+            line = (f"{time.strftime('%Y-%m-%d %H:%M')} {a.tag or '-'} psnr {np.mean(psnrs):.2f} "
+                    f"({len(psnrs)} views) steps {a.steps} max_w {a.max_w} cams {a.cams or 'all'} "
+                    f"depth {a.depth_weight} needle {a.needle_weight} n {len(params['means'])}")
+            print(line)
+            with (a.chunk / "12_splat_results.txt").open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
         means = params["means"].cpu().numpy() * L + ctr
         scales = torch.exp(params["scales"]).cpu().numpy() * L
         quats = params["quats"].cpu().numpy()
@@ -323,6 +466,11 @@ def main() -> None:
     order = order[keep[order]]
     write_splat(out / "scene.splat", means, scales, quats, rgb, alpha, order)
     write_splat(out / "scene_lite.splat", means, scales, quats, rgb, alpha, order[: a.lite])
+    sh0 = params["sh0"][:, 0].detach().cpu().numpy()
+    shN = params["shN"].detach().cpu().numpy() if params["shN"].shape[1] else None
+    logit = params["opacities"].detach().cpu().numpy()
+    write_spz(out / "scene.spz", means, np.log(scales), quats, logit, sh0, shN, order)
+    write_spz(out / "scene_lite.spz", means, np.log(scales), quats, logit, sh0, shN, order[: a.lite])
     torch.save({**{k: v.detach().cpu() for k, v in params.items()}, "L": L, "ctr": torch.tensor(ctr)}, out / "params.pt")
     (out / "meta.json").write_text(json.dumps({"n": int(len(order)), "lite": int(min(a.lite, len(order))),
                                                "steps": a.steps, "frame": "ground (x fwd, y left, z up, m)"}))

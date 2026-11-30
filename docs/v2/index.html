@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0d0f12">
-<title>Street reconstruction v2 · splats + vision</title>
+<title>Street reconstruction v2 · Gaussian splats</title>
 <link rel="icon" href="data:,">
 <style>
   :root { color-scheme: dark; --bg:#16191ee6; --line:#2a2f36; --muted:#8b939c; --accent:#4cc38a; }
@@ -90,8 +90,6 @@
   <div id="settings">
     <label>Splat brightness <input id="sb" type="range" min="0.3" max="3" step="0.05" value="1.2"></label>
     <label>Show splats (photo-real scene) <input id="ssp" type="checkbox" checked></label>
-    <label>Vision: detected cars / people <input id="svo" type="checkbox" checked></label>
-    <label>Vision: highlight objects <input id="svh" type="checkbox" checked></label>
     <label>Point size <input id="ps" type="range" min="0.02" max="2" step="0.01" value="0.11"></label>
     <label>Point brightness <input id="br" type="range" min="0.5" max="4" step="0.1" value="1"></label>
     <label>Ground brightness <input id="gb" type="range" min="0.03" max="1.5" step="0.01" value="0.26"></label>
@@ -132,7 +130,6 @@
     <button id="spin">⟳ Spin</button>
     <button id="chase">Chase</button>
     <button id="top">Top</button>
-    <button id="vmode" title="Tesla-style display: clean road + detected road users">Vision</button>
     <a id="v1" href="../">v1 viewer</a>
     <button id="scopy" title="Copy all settings, car position and camera view">⧉ Copy settings</button>
     <button id="spaste" title="Paste settings copied earlier">Paste settings</button>
@@ -306,7 +303,7 @@ $("hd").onchange = () => { hd = $("hd").checked; loadSplat(); if (cloud) loadClo
 // Gaussian splats: the photo-real layer (trained offline with gsplat from all six cameras).
 let splat = null;
 function loadSplat() {
-  const file = hd ? "scene.splat" : "scene_lite.splat";
+  const file = hd ? "scene.spz" : "scene_lite.spz";   // SPZ: compressed, keeps view-dependent colour
   $("stats").textContent = "Loading " + (hd ? "HD" : "light") + " splats…";
   const m = new SplatMesh({ url: file, onLoad: () => {
     if (splat) { scene.remove(splat); splat.dispose?.(); }
@@ -355,9 +352,7 @@ try {
     const holder = new THREE.Group(); holder.add(inner);
     const longZ = size.z > size.x;   // glTF z = depth
     holder.rotation.z = (longZ ? -Math.PI / 2 : 0) + THREE.MathUtils.degToRad(carInfo.yaw_deg || 0);
-    visionTemplate = holder.clone(true);   // clean copy (before lights / finishes) for the Vision layer
     car = new THREE.Group(); car.add(holder); scene.add(car);
-    buildVision();
     carLights = makeCarLights(m, holder);
     // Wheel pivots from the rigged export (Blender axle = local Y -> glTF -Z).
     m.traverse(o => { if (/^wheel_\d/.test(o.name)) wheels.push(o); });
@@ -383,7 +378,6 @@ function placeCar() {
   updateDash();
   updateEnv();
   updateCarLights();
-  updateVision();
 }
 let driving = false;
 controls.autoRotateSpeed = 1.2;
@@ -469,6 +463,11 @@ function makeCarLights(model, holder) {
     const b = new THREE.Box3().setFromObject(o), cx = (b.min.x + b.max.x) / 2;
     o.material = mt.clone();
     ((cx - midX) * fwd > 0 ? L.mats.head : L.mats.tail).push(o.material); });
+  // Any other glowing part at the back (reverse / fog lamp): off, we never reverse.
+  model.traverse(o => { const mt = o.isMesh && o.material; if (!mt || !mt.emissive) return;
+    if (/front_white_light|headlight|back_red_light/i.test(mt.name || "") || mt.emissive.getHex() === 0) return;
+    const b = new THREE.Box3().setFromObject(o);
+    if (((b.min.x + b.max.x) / 2 - midX) * fwd < 0) { o.material = mt.clone(); o.material.emissive.setHex(0); o.material.emissiveMap = null; } });
   return L;
 }
 function updateCarLights() {
@@ -617,9 +616,11 @@ $("top").onclick = () => {
   controls.target.copy(c);
   camera.position.set(c.x, c.y - 0.01 * h, c.z + h);
 };
+// Splats are sharpest near where the real cameras were (~1.4 m above the road):
+// a low chase camera looking down the road, not a high orbit.
 $("chase").onclick = () => { if (!car) return; const h = car.rotation.z, p = car.position;
-  controls.target.set(p.x, p.y, p.z + 0.8);
-  camera.position.set(p.x - 9 * Math.cos(h), p.y - 9 * Math.sin(h), p.z + 3.5); };
+  controls.target.set(p.x + 2 * Math.cos(h), p.y + 2 * Math.sin(h), p.z + 1.0);
+  camera.position.set(p.x - 6.5 * Math.cos(h), p.y - 6.5 * Math.sin(h), p.z + 2.1); };
 addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight); cloudMat && (cloudMat.uniforms.scale.value = innerHeight / 2);
   composer?.setSize(innerWidth, innerHeight); bloom?.resolution.set(innerWidth, innerHeight); });
@@ -668,114 +669,15 @@ function applyReflections() {
 function carFinish(root) {
   root.traverse(o => { const m = o.isMesh && o.material; if (!m || !m.isMeshStandardMaterial) return;
     const n = (m.name || "").toLowerCase();
+    // glTF "BLEND" parts load without depth writes, so the headlight glows showed
+    // through the body from behind: solid parts are opaque again.
+    if (m.transparent && m.opacity >= 0.99 && !/glass|window|light|lamp/.test(n)) { m.transparent = false; m.depthWrite = true; m.needsUpdate = true; }
     if (n === "material_2125765635") { m.metalness = 1; m.roughness = 0.05; m.color.setHex(0xb4b8be);
       if (m.isMeshPhysicalMaterial) { m.clearcoat = 1; m.clearcoatRoughness = 0.03; } }
     else if (/glass|mirror|black_reflection|black_base/.test(n)) { m.roughness = 0.02; m.metalness = 0.6; }
     else if (/chrome|iron/.test(n)) { m.metalness = 1; m.roughness = 0.12; } });
 }
 $("rf").oninput = applyReflections;
-// Vision layer (Tesla-style): road users found by a detector in every camera
-// frame and placed in 3D from the solved camera poses (objects.json, ground frame).
-var visionTemplate = null, objData = null, vision = null;
-const clayMat = new THREE.MeshStandardMaterial({ color: 0xdfe3e8, roughness: 0.5, metalness: 0.05 });
-const clayMove = new THREE.MeshStandardMaterial({ color: 0x9fc4ff, roughness: 0.45, metalness: 0.05 });
-fetch("objects.json").then(r => r.ok ? r.json() : null).then(d => { objData = d; buildVision(); }).catch(() => {});
-function padTexture() {
-  const c = document.createElement("canvas"); c.width = 128; c.height = 64;
-  const g = c.getContext("2d"); g.filter = "blur(6px)"; g.fillStyle = "rgba(90,170,255,0.85)";
-  g.beginPath(); g.roundRect(14, 12, 100, 40, 18); g.fill();
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
-}
-let padTex = null;
-function makeObject(cls, moving) {
-  const g = new THREE.Group(), mat = moving ? clayMove : clayMat;
-  const L = { car: 4.75, truck: 6.5, bus: 11, bicycle: 1.8, motorcycle: 2.1, person: 0.6 }[cls] || 4.75;
-  const W = { car: 2.0, truck: 2.5, bus: 2.6, bicycle: 0.7, motorcycle: 0.9, person: 0.6 }[cls] || 2.0;
-  if (cls === "person") {
-    const m = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 1.25, 4, 10), mat);
-    m.rotation.x = Math.PI / 2; m.position.z = 0.88; g.add(m);
-  } else if (cls === "bicycle" || cls === "motorcycle") {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(L, 0.25, 1.1), mat); m.position.z = 0.75; g.add(m);
-    const r = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.6, 4, 8), mat); r.rotation.x = Math.PI / 2; r.position.z = 1.4; g.add(r);
-  } else {
-    const c = visionTemplate.clone(true);
-    c.traverse(o => { if (o.isMesh) { o.material = mat; o.castShadow = false; } });
-    const k = { truck: [1.37, 1.25, 1.6], bus: [2.3, 1.3, 1.9] }[cls];
-    if (k) c.scale.set(k[0], k[1], k[2]);
-    g.add(c);
-  }
-  padTex ||= padTexture();
-  const pad = new THREE.Mesh(new THREE.PlaneGeometry(L * 1.35, W * 1.6), new THREE.MeshBasicMaterial({ map: padTex,
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
-  pad.position.z = 0.04; pad.renderOrder = 2; g.add(pad); g.userData.pad = pad;
-  return g;
-}
-function buildVision() {
-  if (vision || !objData || !visionTemplate) return;
-  vision = new THREE.Group(); scene.add(vision);
-  vision.userData.static = (objData.static || []).map(o => { const g = makeObject(o.cls, false);
-    g.position.set(o.x, o.y, o.z); g.rotation.z = o.yaw; vision.add(g); return g; });
-  vision.userData.moving = (objData.moving || []).map(m => { const g = makeObject(m.cls, true);
-    g.userData.s = m.samples; g.visible = false; vision.add(g); return g; });
-  $("stats").textContent += ` · ${vision.userData.static.length} parked + ${vision.userData.moving.length} moving road users`;
-  updateVision();
-}
-function nowSeconds() {
-  const f = $("cp").value / 1000;
-  return tele ? teleAt(f)[1] : f * 18.7;
-}
-function updateVision() {
-  if (!vision) return;
-  vision.visible = $("svo").checked;
-  const t = nowSeconds(), hl = $("svh").checked, cp = car?.position;
-  for (const g of vision.userData.static) {
-    g.userData.pad.visible = hl && cp && g.position.distanceTo(cp) < 40;
-  }
-  for (const g of vision.userData.moving) {
-    const S = g.userData.s;
-    if (t < S[0][0] - 0.15 || t > S[S.length - 1][0] + 0.15) { g.visible = false; continue; }
-    let i = 0; while (i + 1 < S.length && S[i + 1][0] <= t) i++;
-    const a = S[i], b = S[Math.min(i + 1, S.length - 1)], w = b[0] > a[0] ? Math.min(Math.max((t - a[0]) / (b[0] - a[0]), 0), 1) : 0;
-    g.position.set(a[1] + (b[1] - a[1]) * w, a[2] + (b[2] - a[2]) * w, (a[4] ?? 0) + ((b[4] ?? 0) - (a[4] ?? 0)) * w);
-    let dy = b[3] - a[3]; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
-    g.rotation.z = a[3] + dy * w;
-    g.visible = true; g.userData.pad.visible = hl;
-  }
-}
-$("svo").onchange = updateVision; $("svh").onchange = updateVision;
-// Vision mode: a clean road along the driven path (our lane on the right of a
-// two-lane road), lane lines, the road users in clay. Photo layer hidden.
-let visionRoad = null, visionMode = false;
-function ribbon(off0, off1, z, mat, dash) {
-  const pos = [], idx = [];
-  let acc = 0;
-  for (let i = 0; i < pathPts.length; i++) {
-    const p = pathPts[i], h = headings[i], nx = -Math.sin(h), ny = Math.cos(h);
-    if (i) acc += p.distanceTo(pathPts[i - 1]);
-    for (const o of [off0, off1]) pos.push(p.x + nx * o, p.y + ny * o, p.z - 1.3 + z);
-    if (i && (!dash || Math.floor(acc / 3) % 3 !== 0)) { const a = 2 * (i - 1); idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
-  }
-  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
-  return new THREE.Mesh(g, mat);
-}
-function buildVisionRoad() {
-  visionRoad = new THREE.Group();
-  const road = new THREE.MeshBasicMaterial({ color: 0x2b2f35, side: THREE.DoubleSide, fog: true });
-  const line = new THREE.MeshBasicMaterial({ color: 0xc9ced6, side: THREE.DoubleSide });
-  const shoulder = new THREE.MeshBasicMaterial({ color: 0x1c1f23, side: THREE.DoubleSide });
-  // our lane centre = the path; road centre line 1.75 m to the left
-  visionRoad.add(ribbon(-6, 9, 0.02, shoulder), ribbon(-1.9, 5.4, 0.04, road),
-                 ribbon(-1.9, -1.75, 0.06, line), ribbon(5.25, 5.4, 0.06, line), ribbon(1.68, 1.82, 0.06, line, true));
-  visionRoad.visible = false; scene.add(visionRoad);
-}
-$("vmode").onclick = () => {
-  visionMode = !visionMode; $("vmode").classList.toggle("on", visionMode);
-  if (!visionRoad) buildVisionRoad();
-  visionRoad.visible = visionMode;
-  if (visionMode) { $("ssp").checked = false; $("svo").checked = true; $("svh").checked = true; }
-  else $("ssp").checked = true;
-  applySplat(); updateVision();
-};
 let lastT = performance.now();
 renderer.setAnimationLoop(() => {
   const now = performance.now(), dt = Math.min((now - lastT) / 1000, 0.1); lastT = now;

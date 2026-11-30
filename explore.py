@@ -170,13 +170,14 @@ def build(chunk: Path, max_points: int = 3_000_000, out: Path | None = None, ext
 
 
 def build_v2(chunk: Path, site: Path) -> Path:
-    """Second viewer (site/v2): Gaussian splats (12_splat) + Tesla-style detected
-    road users (13_objects). Shares path / car / telemetry / env with site/."""
+    """Second viewer (site/v2): Gaussian splats (12_splat, SPZ). Shares path / car /
+    telemetry / env with site/."""
     out = site / "v2"
     out.mkdir(parents=True, exist_ok=True)
-    for src, name in ((chunk / "12_splat" / "scene.splat", "scene.splat"),
-                      (chunk / "12_splat" / "scene_lite.splat", "scene_lite.splat"),
-                      (chunk / "13_objects" / "objects.json", "objects.json")):
+    for old in ("scene.splat", "scene_lite.splat", "objects.json"):
+        (out / old).unlink(missing_ok=True)
+    for src, name in ((chunk / "12_splat" / "scene.spz", "scene.spz"),
+                      (chunk / "12_splat" / "scene_lite.spz", "scene_lite.spz")):
         if src.exists():
             shutil.copy2(src, out / name)
     shutil.copy2(ROOT / "web" / "v2" / "index.html", out / "index.html")

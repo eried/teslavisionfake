@@ -437,6 +437,11 @@ function makeCarLights(model, holder) {
     const b = new THREE.Box3().setFromObject(o), cx = (b.min.x + b.max.x) / 2;
     o.material = mt.clone();
     ((cx - midX) * fwd > 0 ? L.mats.head : L.mats.tail).push(o.material); });
+  // Any other glowing part at the back (reverse / fog lamp): off, we never reverse.
+  model.traverse(o => { const mt = o.isMesh && o.material; if (!mt || !mt.emissive) return;
+    if (/front_white_light|headlight|back_red_light/i.test(mt.name || "") || mt.emissive.getHex() === 0) return;
+    const b = new THREE.Box3().setFromObject(o);
+    if (((b.min.x + b.max.x) / 2 - midX) * fwd < 0) { o.material = mt.clone(); o.material.emissive.setHex(0); o.material.emissiveMap = null; } });
   return L;
 }
 function updateCarLights() {
@@ -636,6 +641,9 @@ function applyReflections() {
 function carFinish(root) {
   root.traverse(o => { const m = o.isMesh && o.material; if (!m || !m.isMeshStandardMaterial) return;
     const n = (m.name || "").toLowerCase();
+    // glTF "BLEND" parts load without depth writes, so the headlight glows showed
+    // through the body from behind: solid parts are opaque again.
+    if (m.transparent && m.opacity >= 0.99 && !/glass|window|light|lamp/.test(n)) { m.transparent = false; m.depthWrite = true; m.needsUpdate = true; }
     if (n === "material_2125765635") { m.metalness = 1; m.roughness = 0.05; m.color.setHex(0xb4b8be);
       if (m.isMeshPhysicalMaterial) { m.clearcoat = 1; m.clearcoatRoughness = 0.03; } }
     else if (/glass|mirror|black_reflection|black_base/.test(n)) { m.roughness = 0.02; m.metalness = 0.6; }

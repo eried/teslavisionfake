@@ -185,7 +185,7 @@ let cloud, ground, cloudMat, pathLine, car, pathPts = [], headings = [], cum = [
 function err(m) { $("err").textContent = m; }
 
 // Optional extras shipped with the static site.
-for (const [file, label] of [["animation.mp4", "🎬 Video"], ["print.3mf", "⬇ 3MF"]]) {
+for (const [file, label] of [["animation.mp4", "🎬 Video"], ["print.3mf", "⬇ 3MF"], ["v2/index.html", "v2: splats"]]) {
   fetch(file, { method: "HEAD" }).then(r => { if (!r.ok) return;
     const a = document.createElement("a"); a.href = file; a.textContent = label;
     if (file.endsWith(".mp4")) a.onclick = e => { e.preventDefault(); const v = $("video");

@@ -233,6 +233,35 @@ Enable it once in the repository settings: **Settings → Pages → Build from a
 branch → `main` / `/docs`**. The site is then at
 `https://<user>.github.io/<repo>/`. Locally: `Run.bat explore`.
 
+### v2: Gaussian splats + Tesla-style road users (`docs/v2/`)
+
+A second viewer that looks more like the car's own display:
+
+- **Photo layer = Gaussian splats** (`splat_train.py`, gsplat on CUDA). Trained in
+  the viewer's metric frame from the undistorted views of the front + pillar
+  cameras (the rear and repeater views disagree too much at night and blur
+  everything), started from the dense cloud plus the textured ground mesh
+  (night asphalt has almost no stereo points, so the road is seeded from it).
+  Exported as `.splat` (32 bytes per splat, sorted by importance; phones load the
+  first 600k). Rendered with [Spark](https://sparkjs.dev) in three.js.
+- **Road users = detection, not photogrammetry** (`objects.py`). A dark car in a
+  snowy ditch barely survives multi-view stereo, so (like Tesla Vision) every
+  frame of every camera goes through YOLO11-seg; each instance gets its 3D spot
+  from the dense points inside its mask (front surface) or the ground-contact
+  ray, then detections are clustered over time: one spot seen from many frames
+  = parked / crashed (drawn as a clay car), the rest become timed tracks that
+  move with the replay. Rays that point at a known object absorb depth ghosts
+  from the low-res rear views; two detections in one image are never merged.
+- **Vision button**: hides the photo layer and draws a clean two-lane road
+  along the driven path with the road users in clay.
+
+```text
+# Windows: gsplat compiles its CUDA kernels on first use; run in a VS x64 prompt
+python splat_train.py work_car\chunk_01 --steps 30000 --cams front,left_pillar,right_pillar
+.venv\Scripts\python objects.py work_car\chunk_01
+python explore.py work_car\chunk_01 --site docs --v2 --no-serve
+```
+
 ## Third-party car model
 
 The animation uses "2025 Tesla Model Y" by **BloxBloger** on Sketchfab

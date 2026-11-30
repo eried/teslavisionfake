@@ -169,6 +169,24 @@ def build(chunk: Path, max_points: int = 3_000_000, out: Path | None = None, ext
     return out
 
 
+def build_v2(chunk: Path, site: Path) -> Path:
+    """Second viewer (site/v2): Gaussian splats (12_splat) + Tesla-style detected
+    road users (13_objects). Shares path / car / telemetry / env with site/."""
+    out = site / "v2"
+    out.mkdir(parents=True, exist_ok=True)
+    for src, name in ((chunk / "12_splat" / "scene.splat", "scene.splat"),
+                      (chunk / "12_splat" / "scene_lite.splat", "scene_lite.splat"),
+                      (chunk / "13_objects" / "objects.json", "objects.json")):
+        if src.exists():
+            shutil.copy2(src, out / name)
+    shutil.copy2(ROOT / "web" / "v2" / "index.html", out / "index.html")
+    preset = ROOT / "web" / "v2" / "preset.json"
+    if preset.exists():
+        shutil.copy2(preset, out / "preset.json")
+    print(f"v2 viewer -> {out}")
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("chunk", nargs="?", default="work/chunk_01", type=Path)
@@ -176,10 +194,14 @@ def main() -> None:
     ap.add_argument("--no-serve", action="store_true")
     ap.add_argument("--site", type=Path, help="write a static site here (e.g. docs) incl. video + 3MF")
     ap.add_argument("--port", type=int, default=8768)
+    ap.add_argument("--v2", action="store_true", help="only (re)build the splat + vision viewer in <site>/v2")
     a = ap.parse_args()
     import pipeline
     mp = ((pipeline.load_yaml(ROOT / "config.yaml").get("anim") or {}).get("viewer_max_points")) or a.max_points
-    out = build(a.chunk, int(mp), out=a.site, extras=bool(a.site))
+    if a.v2:
+        out = build_v2(a.chunk, a.site or Path("docs"))
+    else:
+        out = build(a.chunk, int(mp), out=a.site, extras=bool(a.site))
     if not a.no_serve:
         from sync_editor import serve_folder
         serve_folder(out, port=a.port)

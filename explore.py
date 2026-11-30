@@ -35,6 +35,43 @@ def _write_cloud(path: Path, p: np.ndarray, rgb: np.ndarray) -> None:
         fh.write(rec.tobytes())
 
 
+def _write_telemetry(chunk: Path, out: Path, hz: float = 12.0) -> None:
+    """Dashboard data (telemetry.json) from decrypted TeslaCam SEI, sampled by distance.
+
+    Location stays private: no latitude / longitude, only speed, pedal, steering,
+    blinkers, brake, Autopilot, accelerations and compass heading. `f` is the
+    fraction of distance driven (0..1), which is what the viewer's car slider uses.
+    """
+    tele_out = out / "telemetry.json"
+    try:
+        manifest = json.loads((chunk.parent / "00_ingest" / "manifest.json").read_text(encoding="utf-8"))
+        c = next(c for c in manifest["chunks"] if c["id"] == chunk.name)
+        src = Path(c["cameras"]["front"]["path"]).with_suffix(".telemetry.json")
+        timing = json.loads((chunk / "frames_timing.json").read_text(encoding="utf-8"))
+    except (OSError, KeyError, StopIteration, ValueError):
+        src = None
+    if not src or not src.is_file():
+        tele_out.unlink(missing_ok=True)
+        return
+    t0, t1 = timing["start_ms"] / 1000, timing["end_ms"] / 1000
+    fr = [f for f in json.loads(src.read_text(encoding="utf-8"))["frames"] if t0 <= f["t"] <= t1]
+    t = np.array([f["t"] for f in fr])
+    v = np.array([f.get("speed_mps", 0.0) for f in fr])
+    dist = np.r_[0, np.cumsum((v[1:] + v[:-1]) / 2 * np.diff(t))]
+    step = max(1, int(round(len(fr) / ((t1 - t0) * hz))))
+    rows = []
+    for i in range(0, len(fr), step):
+        f = fr[i]
+        rows.append([round(dist[i] / max(dist[-1], 1e-6), 5), round(f["t"] - t0, 3), round(v[i] * 3.6, 1),
+                     round(f.get("accel_pedal", 0.0), 1), round(f.get("steering_deg", 0.0), 1),
+                     int(bool(f.get("brake"))), int(bool(f.get("blinker_left"))), int(bool(f.get("blinker_right"))),
+                     int(f.get("autopilot", 0)), round(f.get("ax", 0.0), 2), round(f.get("ay", 0.0), 2),
+                     round(f.get("heading_deg", 0.0), 1)])
+    tele_out.write_text(json.dumps({
+        "cols": ["f", "t", "kmh", "pedal", "steer", "brake", "blink_l", "blink_r", "autopilot", "ax", "ay", "heading"],
+        "length_m": round(float(dist[-1]), 1), "rows": rows}), encoding="utf-8")
+
+
 def build(chunk: Path, max_points: int = 3_000_000, out: Path | None = None, extras: bool = False,
           lite_points: int = 600_000) -> Path:
     out = out or (chunk / "11_explore")
@@ -65,6 +102,7 @@ def build(chunk: Path, max_points: int = 3_000_000, out: Path | None = None, ext
         "headings": [f["smooth_heading_rad" if smooth else "heading_rad"] for f in path],
         "smoothed": smooth,
         "cloud_source": cloud.name, "points": int(len(p))}), encoding="utf-8")
+    _write_telemetry(chunk, out)
     import pipeline
     cfg = pipeline.load_yaml(ROOT / "config.yaml")
     ac = cfg.get("anim") or {}

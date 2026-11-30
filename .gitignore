@@ -13,6 +13,7 @@ input/**
 !input/.gitkeep
 !input/README.md
 work/
+work_car/
 logs/
 *.mp4
 *.mov

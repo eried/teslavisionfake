@@ -35,6 +35,16 @@ LOGGER = logging.getLogger("metric_fix")
 
 def frame_speeds(chunk_dir: Path, master_video: Path, frame_names: list[str]) -> np.ndarray:
     timing = json.loads((chunk_dir / "frames_timing.json").read_text(encoding="utf-8"))
+    k = np.array([int(Path(n).stem) for n in frame_names])
+    ft = timing["start_ms"] + (k - 1) * 1000.0 / timing["fps"]
+    # Decrypted TeslaCam originals: per-frame vehicle speed from the SEI telemetry
+    # (tesla_sei.py writes <clip>.telemetry.json next to the video).
+    tele = master_video.with_suffix(".telemetry.json")
+    if tele.is_file():
+        fr = json.loads(tele.read_text(encoding="utf-8"))["frames"]
+        tt = np.array([f["t"] for f in fr]) * 1000.0
+        vv = np.array([f.get("speed_mps", 0.0) for f in fr]) * 3.6
+        return np.interp(ft, tt, vv)
     hud = hud_sync.detect_hud_height(master_video)
     if not hud:
         raise RuntimeError("No HUD strip: speed is unavailable for metric repair.")

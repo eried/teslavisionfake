@@ -860,6 +860,10 @@ def stage_masks(cfg: dict, chunk_id: str | None = None, force: bool = False) -> 
             out_cam.mkdir(parents=True, exist_ok=True)
             over_cam.mkdir(parents=True, exist_ok=True)
             images = sorted(cam_dir.glob("*.jpg"))
+            keep_names = {f"{im.name}.png" for im in images}
+            for stale in out_cam.glob("*.png"):   # left over from an earlier fps
+                if stale.name not in keep_names:
+                    stale.unlink()
             static_ego = None
             for idx, img_path in enumerate(images):
                 im = _load_image(img_path)
@@ -1180,6 +1184,10 @@ def _feature_frames(images: Path, spec: dict, dest: Path) -> Path:
         mode = str(spec.get(cam_dir.name, spec.get("*", "none"))).lower()
         out_dir = dest / cam_dir.name
         out_dir.mkdir(parents=True, exist_ok=True)
+        names = {f.name for f in cam_dir.glob("*.jpg")}
+        for stale in out_dir.glob("*.jpg"):   # left over from an earlier fps
+            if stale.name not in names:
+                stale.unlink()
         for src in sorted(cam_dir.glob("*.jpg")):
             out = out_dir / src.name
             im = cv2.imread(str(src))
@@ -1429,6 +1437,37 @@ def _masked_frames(images: Path, masks: Path, dest: Path, white_balance: list | 
     return dest
 
 
+def _colmap_dense(ws: Path, mesh_cfg: dict) -> Path:
+    """COLMAP PatchMatch stereo (CUDA) + fusion on a dense_prep pinhole workspace.
+
+    `ws` holds images/<cam>/*.jpg and sparse/*.txt (dense_prep.py). Writes
+    ws/stereo/... and ws/fused.ply (+ .vis, which OpenMVS' InterfaceCOLMAP reads).
+    mesh.colmap_max_image_size caps the long side (-1 = full), mesh.colmap_sources
+    the number of source views per reference image.
+    """
+    names = [ln.split()[-1] for ln in (ws / "sparse" / "images.txt").read_text(encoding="utf-8").splitlines()
+             if ln and not ln.startswith("#") and ln.split()[-1].lower().endswith((".jpg", ".png"))]
+    stereo = ws / "stereo"
+    subdirs = sorted({str(Path(n).parent) for n in names})
+    for kind in ("depth_maps", "normal_maps", "consistency_graphs"):
+        for sd in subdirs:
+            (stereo / kind / sd).mkdir(parents=True, exist_ok=True)
+    n_src = int(mesh_cfg.get("colmap_sources") or 20)
+    (stereo / "patch-match.cfg").write_text("".join(f"{n}\n__auto__, {n_src}\n" for n in names), encoding="utf-8")
+    (stereo / "fusion.cfg").write_text("".join(f"{n}\n" for n in names), encoding="utf-8")
+    size = str(int(mesh_cfg.get("colmap_max_image_size") or -1))
+    _colmap(["patch_match_stereo", "--workspace_path", str(ws), "--workspace_format", "COLMAP",
+             "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.max_image_size", size,
+             "--PatchMatchStereo.gpu_index", str(mesh_cfg.get("colmap_gpu_index", 0))])
+    fused = ws / "fused.ply"
+    _colmap(["stereo_fusion", "--workspace_path", str(ws), "--workspace_format", "COLMAP",
+             "--input_type", "geometric", "--output_path", str(fused),
+             "--StereoFusion.max_image_size", size])
+    if not fused.exists():
+        raise RuntimeError(f"COLMAP stereo_fusion wrote no {fused}")
+    return fused
+
+
 def stage_dense(cfg: dict, chunk_id: str | None = None, force: bool = False, explicit: bool = False) -> None:
     mesh_cfg = cfg.get("mesh") or {}
     if not mesh_cfg.get("enabled", False) and not explicit:
@@ -1469,12 +1508,20 @@ def stage_dense(cfg: dict, chunk_id: str | None = None, force: bool = False, exp
         if not all([iface, densify, recmesh, tex]):
             raise FileNotFoundError("OpenMVS tools not found. Run setup.ps1 to download them.")
         scene = dense_dir / "scene.mvs"
-        run_cmd([str(iface), "-i", str(undist), "-o", str(scene),
-                 "--image-folder", str(undist / "images")])
-        lvl = str(mesh_cfg.get("resolution_level", 1))
-        run_cmd([str(densify), str(scene), "--resolution-level", lvl, "-w", str(dense_dir)])
         dense_mvs = dense_dir / "scene_dense.mvs"
         dense_ply = dense_dir / "scene_dense.ply"
+        if str(mesh_cfg.get("dense_backend") or "openmvs").lower() == "colmap":
+            # GPU (CUDA) PatchMatch in COLMAP; the official OpenMVS Windows build is CPU-only.
+            fused = _colmap_dense(undist, mesh_cfg)
+            # InterfaceCOLMAP picks up <workspace>/fused.ply + fused.ply.vis as the dense cloud.
+            run_cmd([str(iface), "-i", str(undist), "-o", str(dense_mvs),
+                     "--image-folder", str(undist / "images")])
+            shutil.copy2(fused, dense_ply)
+        else:
+            run_cmd([str(iface), "-i", str(undist), "-o", str(scene),
+                     "--image-folder", str(undist / "images")])
+            lvl = str(mesh_cfg.get("resolution_level", 1))
+            run_cmd([str(densify), str(scene), "--resolution-level", lvl, "-w", str(dense_dir)])
         if dense_ply.exists():
             shutil.copy2(dense_ply, dense_dir / "dense.ply")
         run_cmd([str(recmesh), str(dense_mvs if dense_mvs.exists() else scene),

@@ -23,10 +23,57 @@ import envmap
 LOGGER = logging.getLogger("ground_texture")
 
 
+def bare_terrain(chunk: Path, H: np.ndarray, x0: float, y0: float, cell: float,
+                 quantile: float = 0.08, min_pts: int = 3, window_m: float = 6.0) -> np.ndarray:
+    """Ground under trees: a low quantile of the dense points per cell (winter trees
+    are bare, so the snow under them is seen), not the top surface the print uses.
+
+    Cells with too few points fall back to H. A grey opening then removes anything
+    narrower than window_m still standing (bushes, posts, clumps seen only from the
+    side) and the result never rises above H.
+    """
+    import printable
+    from scipy.ndimage import gaussian_filter, grey_opening, median_filter
+    ny, nx = H.shape
+    cloud = next((p for p in (chunk / "04_dense" / "dense.ply", chunk / "03_sparse" / "0" / "sparse.ply")
+                  if p.exists()), None)
+    T = H.copy()
+    if cloud is not None:
+        xyz, _ = printable.read_ply_points(cloud)
+        gf = json.loads((chunk / "08_print" / "ground_frame.json").read_text(encoding="utf-8"))
+        p = printable.to_ground(xyz, {"R": np.array(gf["R"]), "origin": np.array(gf["origin"]),
+                                      "scale": gf["scale"], "road_z": gf["road_z"]})
+        ix = ((p[:, 0] - x0) / cell).astype(np.int64)
+        iy = ((p[:, 1] - y0) / cell).astype(np.int64)
+        ok = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny) & (p[:, 2] > -4) & (p[:, 2] < 25)
+        key, z = iy[ok] * nx + ix[ok], p[ok, 2]
+        order = np.lexsort((z, key))
+        key, z = key[order], z[order]
+        starts = np.r_[0, np.flatnonzero(np.diff(key)) + 1]
+        counts = np.diff(np.r_[starts, len(key)])
+        good = counts >= min_pts
+        pick = starts[good] + (counts[good] * quantile).astype(np.int64)
+        low = np.full(ny * nx, np.nan, np.float32)
+        low[key[pick]] = z[pick]
+        low = low.reshape(ny, nx)
+        # Isolated low outliers (noise below the road) -> median of the neighbourhood.
+        filled = np.where(np.isfinite(low), low, H)
+        filled = np.where(np.isfinite(filled), filled, np.nanmedian(H))
+        med = median_filter(filled, size=5)
+        low = np.where(np.isfinite(low) & (low < med - 0.5), med, low)
+        T = np.where(np.isfinite(low), np.minimum(low, np.where(np.isfinite(H), H, low)), H)
+    T = np.where(np.isfinite(T), T, np.nanmedian(T))
+    k = max(3, int(round(window_m / cell)) | 1)
+    T = grey_opening(T, size=(k, k))
+    T = gaussian_filter(T, sigma=max(1.0, 0.6 / cell))
+    return np.where(np.isfinite(H) | np.isfinite(T), T, np.nan).astype(np.float32)
+
+
 def build(chunk: Path, out_glb: Path, texel_m: float = 0.05, mesh_step: int = 3, margin_m: float = 40.0,
           cam_height_m: float = 1.30,
           cams=("front", "left_pillar", "right_pillar"),
-          max_dist_m: float = 28.0, gain: float = 1.6, max_texture: int = 16384) -> Path:
+          max_dist_m: float = 28.0, gain: float = 1.6, max_texture: int = 16384,
+          terrain_window_m: float = 6.0) -> Path:
     import cv2
     import trimesh
     from PIL import Image
@@ -34,6 +81,12 @@ def build(chunk: Path, out_glb: Path, texel_m: float = 0.05, mesh_step: int = 3,
     hf = np.load(chunk / "08_print" / "heightfield.npz")
     H, cell, x0, y0 = hf["height"], float(hf["cell"]), float(hf["x0"]), float(hf["y0"])
     valid = hf["valid"]
+    # The print keeps the top of everything (tree crowns); as a closed ground surface
+    # that turned every tree into a solid hill. Use the bare terrain instead; the
+    # trees stay visible as points.
+    if terrain_window_m > 0:
+        H = np.where(valid, bare_terrain(chunk, np.where(valid, H, np.nan), x0, y0, cell,
+                                         window_m=terrain_window_m), np.nan)
     gf = json.loads((chunk / "08_print" / "ground_frame.json").read_text(encoding="utf-8"))
     Rg, origin, scale, road_z = np.array(gf["R"]), np.array(gf["origin"]), gf["scale"], gf["road_z"]
     model = chunk / "03_sparse" / "0"
@@ -141,7 +194,17 @@ def build(chunk: Path, out_glb: Path, texel_m: float = 0.05, mesh_step: int = 3,
     hole = (~seen).astype(np.uint8)
     tex = cv2.inpaint(tex, hole * 255, 4, cv2.INPAINT_TELEA) if hole.any() else tex
     far = cv2.distanceTransform(hole, cv2.DIST_L2, 5) * texel_m > 1.0
-    tex[far] = (26, 27, 30)   # never seen by a camera: dark night ground
+    # Holes enclosed by seen ground (behind a tree clump) take the surrounding
+    # colour; only the open outer area stays dark night ground.
+    n_lab, lab = cv2.connectedComponents(far.astype(np.uint8), connectivity=4)
+    border = np.unique(np.r_[lab[0], lab[-1], lab[:, 0], lab[:, -1]])
+    enclosed = far & ~np.isin(lab, border)
+    if enclosed.any():
+        small = cv2.resize(tex, (W // 8, Ht // 8), interpolation=cv2.INTER_AREA)
+        m = cv2.resize(enclosed.astype(np.uint8) * 255, (W // 8, Ht // 8), interpolation=cv2.INTER_LINEAR)
+        small = cv2.inpaint(small, (m > 0).astype(np.uint8) * 255, 6, cv2.INPAINT_TELEA)
+        tex[enclosed] = cv2.resize(small, (W, Ht), interpolation=cv2.INTER_LINEAR)[enclosed]
+    tex[far & ~enclosed] = (26, 27, 30)   # never seen by a camera: dark night ground
     LOGGER.info("Ground texture %dx%d, %.0f%% of texels seen by a camera", W, Ht, 100 * seen.mean())
 
     # Mesh: height field on a coarser grid, UVs into the texture.

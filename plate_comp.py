@@ -82,7 +82,7 @@ def main() -> None:
         done += 1
     mp4 = anim / "animation.mp4"
     subprocess.run([str(pipeline.ffmpeg_bin()), "-v", "error", "-y", "-framerate", str(args.fps),
-                    "-i", str(out_dir / "%04d.png"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+                    "-i", str(out_dir / "%04d.png"), "-map_metadata", "-1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
                     str(mp4)], check=True)
     print(f"{done} frames composited over {n} plates -> {mp4}")
 

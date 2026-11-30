@@ -136,6 +136,55 @@ def ground_seed(chunk: Path, C: np.ndarray, corridor: float, spacing: float = 0.
     return pts[keep], cols[keep]
 
 
+def read_dmap(path: Path, header_only: bool = False):
+    """OpenMVS .dmap: (image name, depth [h,w] in scene units, confidence or None)."""
+    import struct
+    f = path.read_bytes() if not header_only else path.open("rb").read(4096)
+    _, typ, _ = struct.unpack_from("<HBB", f, 0)
+    iw, ih, dw, dh = struct.unpack_from("<IIII", f, 4)
+    o = 4 + 16 + 8
+    ln, = struct.unpack_from("<H", f, o)
+    name = f[o + 2:o + 2 + ln].decode(errors="replace")
+    if header_only:
+        return name, None, None
+    o += 2 + ln
+    nid, = struct.unpack_from("<I", f, o)
+    o += 4 + 4 * nid + 72 + 72 + 24
+    n = dw * dh
+    D = np.frombuffer(f, "<f4", n, o).reshape(dh, dw)
+    o += 4 * n
+    if typ & 2:
+        o += 12 * n
+    conf = np.frombuffer(f, "<f4", n, o).reshape(dh, dw) if typ & 4 else None
+    return name, D, conf
+
+
+def mvs_depth_targets(chunk: Path, views, ds: int, scale: float, min_conf: float = 0.35):
+    """Merge OpenMVS per-view depth (where confident) into each view's coarse depth target."""
+    dense = chunk / "04_dense"
+    index = {}
+    for fn in sorted(dense.glob("depth*.dmap")):
+        name, _, _ = read_dmap(fn, header_only=True)
+        index[name.split("images/", 1)[-1]] = fn
+    used = 0
+    for v in views:
+        fn = index.get(v["name"])
+        if fn is None:
+            continue
+        _, D, conf = read_dmap(fn)
+        h, w = v["h"] // ds, v["w"] // ds
+        Dm = cv2.resize(D, (w, h), interpolation=cv2.INTER_NEAREST) * scale
+        ok = Dm > 0.3
+        if conf is not None:
+            ok &= cv2.resize(conf, (w, h), interpolation=cv2.INTER_NEAREST) >= min_conf
+        g = v.get("gdepth")
+        tgt = g.numpy().copy() if g is not None else np.zeros((h, w), np.float32)
+        tgt[ok] = Dm[ok]
+        v["gdepth"] = torch.from_numpy(tgt.astype(np.float32))
+        used += 1
+    print(f"mvs depth: {used}/{len(views)} views have OpenMVS depth targets")
+
+
 def ground_depth_maps(chunk: Path, views, cloud: np.ndarray, ds: int = 8, cell: float = 0.25):
     """Coarse per-view depth of the ground surface (ray-marched heightfield from the
     textured ground mesh), with pixels masked where the dense cloud shows something
@@ -236,6 +285,38 @@ def write_spz(path: Path, means, log_scales, quats_wxyz, logit_alpha, sh0, shN, 
     path.write_bytes(gzip.compress(b"".join(blocks), compresslevel=9))
 
 
+def camera_centres(chunk: Path) -> np.ndarray:
+    und = chunk / "04_dense" / "undistorted"
+    Rg, o, s, rz = load_frame(chunk)
+    C = np.array([im["C"] for im in envmap.read_images_txt(und / "sparse" / "images.txt")])
+    return ((C - o) @ Rg.T * s - np.array([0, 0, rz])).astype(np.float32)
+
+
+def export(out: Path, chunk: Path, params: dict, L: float, ctr: np.ndarray, lite: int, cull_m: float = 0.0) -> int:
+    """Write scene(.splat/.spz) + lite versions from trained parameters (normalised units)."""
+    from scipy.spatial import cKDTree
+    means = params["means"].numpy() * L + ctr
+    log_scales = params["scales"].numpy() + math.log(L)
+    scales = np.exp(log_scales)
+    quats = params["quats"].numpy()
+    logit = params["opacities"].numpy()
+    alpha = 1 / (1 + np.exp(-logit))
+    sh0 = params["sh0"][:, 0].numpy()
+    shN = params["shN"].numpy() if params["shN"].shape[1] else None
+    rgb = (sh0 * C0 + 0.5).clip(0, 1)
+    # optional: drop splats within cull_m of a lens (off: it exposed blobs behind them)
+    d, _ = cKDTree(camera_centres(chunk)).query(means, k=1)
+    keep = (alpha > 0.004) & (scales.max(1) < 8) & (d > cull_m)
+    imp = alpha * np.prod(scales, axis=1) ** (1 / 3)
+    order = np.argsort(-imp)
+    order = order[keep[order]]
+    write_splat(out / "scene.splat", means, scales, quats, rgb, alpha, order)
+    write_splat(out / "scene_lite.splat", means, scales, quats, rgb, alpha, order[:lite])
+    write_spz(out / "scene.spz", means, log_scales, quats, logit, sh0, shN, order)
+    write_spz(out / "scene_lite.spz", means, log_scales, quats, logit, sh0, shN, order[:lite])
+    return len(order)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("chunk", type=Path)
@@ -251,11 +332,19 @@ def main() -> None:
     ap.add_argument("--init-opacity", type=float, default=0.1)
     ap.add_argument("--depth-weight", type=float, default=0.3, help="ground depth supervision (0 = off)")
     ap.add_argument("--needle-weight", type=float, default=0.05)
+    ap.add_argument("--mvs-depth", action="store_true", help="also supervise with OpenMVS per-view depth maps")
+    ap.add_argument("--export-only", action="store_true", help="re-export <out>/params.pt, no training")
     ap.add_argument("--holdout", type=int, default=0, help="score every Nth frame (not trained on)")
     ap.add_argument("--tag", default="", help="name for the results line in 12_splat/results.txt")
     ap.add_argument("--out", default="", help="output folder inside the chunk (default 12_splat)")
     a = ap.parse_args()
 
+    if a.export_only:
+        out = a.chunk / (a.out or "12_splat")
+        pp = torch.load(out / "params.pt")
+        n_out = export(out, a.chunk, pp, float(pp["L"]), pp["ctr"].numpy(), a.lite)
+        print(f"re-exported {n_out} splats -> {out}")
+        return
     from gsplat import rasterization
     from gsplat.strategy import MCMCStrategy
 
@@ -281,6 +370,8 @@ def main() -> None:
         cl = printable.to_ground(xyz_[::12], {"R": Rg, "origin": o_, "scale": s_, "road_z": rz_}).astype(np.float32)
         ds = ground_depth_maps(a.chunk, views, cl)
         del xyz_, cl
+        if a.mvs_depth and ds:
+            mvs_depth_targets(a.chunk, views, ds, s_)
     from scipy.spatial import cKDTree
     d, _ = cKDTree(pts).query(pts, k=4)
     dist = np.sqrt((d[:, 1:] ** 2).mean(1)).clip(0.01, 1.0)
@@ -455,26 +546,12 @@ def main() -> None:
             print(line)
             with (a.chunk / "12_splat_results.txt").open("a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
-        means = params["means"].cpu().numpy() * L + ctr
-        scales = torch.exp(params["scales"]).cpu().numpy() * L
-        quats = params["quats"].cpu().numpy()
-        alpha = torch.sigmoid(params["opacities"]).cpu().numpy()
-        rgb = (params["sh0"][:, 0].cpu().numpy() * C0 + 0.5).clip(0, 1)
-    keep = (alpha > 0.004) & (scales.max(1) < 8)
-    imp = alpha * np.prod(scales, axis=1) ** (1 / 3)
-    order = np.argsort(-imp)
-    order = order[keep[order]]
-    write_splat(out / "scene.splat", means, scales, quats, rgb, alpha, order)
-    write_splat(out / "scene_lite.splat", means, scales, quats, rgb, alpha, order[: a.lite])
-    sh0 = params["sh0"][:, 0].detach().cpu().numpy()
-    shN = params["shN"].detach().cpu().numpy() if params["shN"].shape[1] else None
-    logit = params["opacities"].detach().cpu().numpy()
-    write_spz(out / "scene.spz", means, np.log(scales), quats, logit, sh0, shN, order)
-    write_spz(out / "scene_lite.spz", means, np.log(scales), quats, logit, sh0, shN, order[: a.lite])
+    pcpu = {k: v.detach().cpu() for k, v in params.items()}
+    n_out = export(out, a.chunk, pcpu, L, ctr, a.lite)
     torch.save({**{k: v.detach().cpu() for k, v in params.items()}, "L": L, "ctr": torch.tensor(ctr)}, out / "params.pt")
-    (out / "meta.json").write_text(json.dumps({"n": int(len(order)), "lite": int(min(a.lite, len(order))),
+    (out / "meta.json").write_text(json.dumps({"n": int(n_out), "lite": int(min(a.lite, n_out)),
                                                "steps": a.steps, "frame": "ground (x fwd, y left, z up, m)"}))
-    print(f"wrote {len(order)} splats -> {out}")
+    print(f"wrote {n_out} splats -> {out}")
 
 
 if __name__ == "__main__":

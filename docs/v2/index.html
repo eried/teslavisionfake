@@ -128,6 +128,7 @@
   <div id="actions">
     <button id="drive">▶ Drive</button>
     <button id="spin">⟳ Spin</button>
+    <button id="ride" title="Ride along at the real camera position (sharpest view of the splats)">Ride</button>
     <button id="chase">Chase</button>
     <button id="top">Top</button>
     <a id="v1" href="../">v1 viewer</a>
@@ -373,17 +374,37 @@ function placeCar() {
   const h = headings[i - 1] * (1 - w) + headings[i] * w;
   car.position.set(p.x - 1.85 * Math.cos(h), p.y - 1.85 * Math.sin(h), p.z - 1.3);
   car.rotation.z = h;
-  car.visible = $("sc").checked;
+  car.visible = $("sc").checked && !ride;
+  if (ride) {   // camera exactly where the front camera was, looking down the road
+    const look = controls.target.clone().sub(camera.position);
+    const yaw = rideYaw ?? 0, pitch = ridePitch ?? -0.06;
+    camera.position.set(p.x, p.y, p.z + 0.05);
+    controls.target.set(p.x + 12 * Math.cos(h + yaw), p.y + 12 * Math.sin(h + yaw), p.z + 0.05 + 12 * Math.tan(pitch));
+  }
   for (const w of wheels) w.rotation.z = -s / wheelRadius;   // roll with distance travelled
   updateDash();
   updateEnv();
   updateCarLights();
 }
 let driving = false;
+var ride = false, rideYaw = 0, ridePitch = -0.06;
+function setRide(on) {
+  ride = on; $("ride").classList.toggle("on", ride);
+  controls.enableZoom = !ride; controls.enablePan = !ride;
+  if (ride) { rideYaw = 0; ridePitch = -0.06; controls.autoRotate = false; $("spin").classList.remove("on"); }
+  placeCar();
+}
+$("ride").onclick = () => setRide(!ride);
+// In Ride, dragging looks around (yaw / pitch) instead of orbiting.
+controls.addEventListener("change", () => {
+  if (!ride || !car) return;
+  const d = controls.target.clone().sub(camera.position), h = car.rotation.z;
+  rideYaw = Math.atan2(d.y, d.x) - h; ridePitch = Math.atan2(d.z, Math.hypot(d.x, d.y));
+});
 controls.autoRotateSpeed = 1.2;
 // Keep the orbit centred on the car, moving the camera with it (same angle/distance).
 function followCar() {
-  if (!car) return;
+  if (!car || ride) return;
   const t = car.position.clone().add(new THREE.Vector3(0, 0, 0.8));
   camera.position.add(t.clone().sub(controls.target));
   controls.target.copy(t);
@@ -507,7 +528,7 @@ function getSettings() {
   document.querySelectorAll("input[id]").forEach(e => {
     if (e.type === "checkbox") inputs[e.id] = e.checked; else if (e.type === "range") inputs[e.id] = +e.value; });
   return { v: 1, inputs, camera: r2(camera.position.toArray()), target: r2(controls.target.toArray()),
-           drive: driving, spin: controls.autoRotate };
+           drive: driving, spin: controls.autoRotate, ride };
 }
 function applySettings(o) {
   if (!o || !o.inputs) return false;
@@ -518,6 +539,7 @@ function applySettings(o) {
   }
   if (o.camera && o.target) { camera.position.fromArray(o.camera); controls.target.fromArray(o.target); controls.update(); }
   if (!!o.drive !== driving) $("drive").click();
+  if (!!o.ride !== ride) setRide(!!o.ride);
   if (!!o.spin !== controls.autoRotate) { controls.autoRotate = !!o.spin; $("spin").classList.toggle("on", controls.autoRotate); }
   return true;
 }
@@ -609,6 +631,7 @@ $("spt").onchange = () => { if (!cloud && $("spt").checked) return loadCloud(); 
 // Top view: frame the whole path, whatever the screen shape.
 $("top").onclick = () => {
   if (!pathPts.length) return;
+  if (ride) setRide(false);
   const box = new THREE.Box3().setFromPoints(pathPts), c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3());
   const visibleBar = innerWidth <= 720 ? $("panel").offsetHeight : 0;
   const aspect = innerWidth / Math.max(innerHeight - visibleBar, 1), t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
@@ -618,7 +641,7 @@ $("top").onclick = () => {
 };
 // Splats are sharpest near where the real cameras were (~1.4 m above the road):
 // a low chase camera looking down the road, not a high orbit.
-$("chase").onclick = () => { if (!car) return; const h = car.rotation.z, p = car.position;
+$("chase").onclick = () => { if (!car) return; if (ride) setRide(false); const h = car.rotation.z, p = car.position;
   controls.target.set(p.x + 2 * Math.cos(h), p.y + 2 * Math.sin(h), p.z + 1.0);
   camera.position.set(p.x - 6.5 * Math.cos(h), p.y - 6.5 * Math.sin(h), p.z + 2.1); };
 addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();

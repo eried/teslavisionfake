@@ -87,17 +87,18 @@
     <button id="gear" aria-label="Settings">⚙</button>
   </div>
   <div id="settings">
-    <label>Point size <input id="ps" type="range" min="0.02" max="2" step="0.01" value="0.3"></label>
+    <label>Point size <input id="ps" type="range" min="0.02" max="2" step="0.01" value="0.8"></label>
     <label>Point brightness <input id="br" type="range" min="0.5" max="4" step="0.1" value="2.1"></label>
-    <label>Ground brightness <input id="gb" type="range" min="0.15" max="1.5" step="0.05" value="0.3"></label>
+    <label>Ground brightness <input id="gb" type="range" min="0.03" max="1.5" step="0.01" value="0.18"></label>
     <label>Vignette <input id="vg" type="range" min="0" max="1" step="0.05" value="0.15"></label>
     <label>Glow (bloom) <input id="bl" type="range" min="0" max="2" step="0.05" value="0.4"></label>
-    <label>Car reflections <input id="rf" type="range" min="0" max="4" step="0.1" value="1.5"></label>
+    <label>Car reflections <input id="rf" type="range" min="0" max="6" step="0.1" value="3"></label>
     <label>HD (more points, sharper ground) <input id="hd" type="checkbox"></label>
     <label>Show ground <input id="sg" type="checkbox" checked></label>
     <label id="sfl" hidden title="Ground no camera saw (estimated, muted colour)">Show filler (estimated ground) <input id="sfill" type="checkbox" checked></label>
     <label>Show points <input id="spt" type="checkbox" checked></label>
     <label>Show path <input id="sp" type="checkbox"></label>
+    <label id="sskyl" hidden>Show moon / sun (real position) <input id="ssky" type="checkbox" checked></label>
     <label>Show 10 m grid <input id="sgrid" type="checkbox" checked></label>
     <label>Show car <input id="sc" type="checkbox" checked></label>
     <label id="sdashl" hidden>Show dashboard <input id="sdash" type="checkbox" checked></label>
@@ -125,6 +126,10 @@
     <button id="spin">⟳ Spin</button>
     <button id="chase">Chase</button>
     <button id="top">Top</button>
+    <button id="scopy" title="Copy all settings, car position and camera view">⧉ Copy settings</button>
+    <button id="spaste" title="Paste settings copied earlier">Paste settings</button>
+    <textarea id="spbox" hidden placeholder="Paste settings here, then press Enter" rows="2"
+      style="width:100%;box-sizing:border-box;background:#14171b;color:#e6e8ea;border:1px solid #2f343b;border-radius:8px;font:11px monospace"></textarea>
     <div id="links"></div>
   </div>
   <div id="help" class="muted">Drag / one finger = rotate · right-drag / two fingers = pan · wheel / pinch = zoom.<br>Units are metres.</div>
@@ -156,6 +161,7 @@ camera.up.set(0, 0, 1);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 scene.add(new THREE.HemisphereLight(0xffffff, 0x303030, 1.2));
+const hemi = scene.children[scene.children.length - 1];
 const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(10, -20, 30); scene.add(sun);
 // Night sky: a gradient sphere that is always centred on the camera, so it can
 // never be orbited into or block the view; distance fog fades the far ground.
@@ -255,7 +261,7 @@ function loadGround() {
     if (ground) { scene.remove(ground); ground.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.map?.dispose(); o.material.dispose(); } }); }
     ground = g.scene;   // authored in this scene's frame (z up, metres): no rotation
     ground.traverse(o => { if (o.isMesh) { const m = o.material;
-      o.material = new THREE.MeshBasicMaterial({ map: m.map, side: THREE.DoubleSide });
+      o.material = new THREE.MeshBasicMaterial({ map: m.map, side: THREE.DoubleSide, transparent: true, opacity: 0.9 });
       if (o.material.map) { o.material.map.colorSpace = THREE.SRGBColorSpace;
         o.material.map.anisotropy = renderer.capabilities.getMaxAnisotropy(); } } });
     ground.visible = $("sg").checked;
@@ -305,6 +311,7 @@ if (pathPts.length) {
   controls.target.copy(c); camera.position.set(c.x - 40, c.y - 60, c.z + 45);
 }
 
+var carExpected = true;
 try {
   const carInfo = await (await fetch("car.json")).json();
   $("credit").textContent = carInfo.credit || "";
@@ -324,9 +331,10 @@ try {
     window.viewerDebug = { wheels: () => wheels.map(w => +w.rotation.z.toFixed(3)), scene, THREE };
     carFinish(m); applyReflections();
     placeCar();
-    if (matchMedia("(max-width: 720px)").matches) $("chase").click();   // phones: start close to the car
+    $("chase").click();   // start close behind the car
+    applyPreset();
   });
-} catch { /* no car model */ }
+} catch { carExpected = false; applyPreset(); }   // no car model
 
 function placeCar() {
   if (!car || !pathPts.length) return;
@@ -363,6 +371,49 @@ $("spin").onclick = () => {
   }
 };
 $("drive").onclick = () => { driving = !driving; $("drive").classList.toggle("on", driving); };
+// Settings: every slider / checkbox, car position, camera view, Drive / Spin.
+const r2 = a => a.map(x => +x.toFixed(2));
+function getSettings() {
+  const inputs = {};
+  document.querySelectorAll("input[id]").forEach(e => {
+    if (e.type === "checkbox") inputs[e.id] = e.checked; else if (e.type === "range") inputs[e.id] = +e.value; });
+  return { v: 1, inputs, camera: r2(camera.position.toArray()), target: r2(controls.target.toArray()),
+           drive: driving, spin: controls.autoRotate };
+}
+function applySettings(o) {
+  if (!o || !o.inputs) return false;
+  for (const [id, val] of Object.entries(o.inputs)) {
+    const e = $(id); if (!e) continue;
+    if (e.type === "checkbox") { if (e.checked !== !!val) { e.checked = !!val; e.dispatchEvent(new Event("change")); } }
+    else { e.value = val; e.dispatchEvent(new Event("input")); }
+  }
+  if (o.camera && o.target) { camera.position.fromArray(o.camera); controls.target.fromArray(o.target); controls.update(); }
+  if (!!o.drive !== driving) $("drive").click();
+  if (!!o.spin !== controls.autoRotate) { controls.autoRotate = !!o.spin; $("spin").classList.toggle("on", controls.autoRotate); }
+  return true;
+}
+function flash(btn, text) { const t = btn.textContent; btn.textContent = text; setTimeout(() => btn.textContent = t, 1400); }
+$("scopy").onclick = async () => {
+  const txt = JSON.stringify(getSettings());
+  try { await navigator.clipboard.writeText(txt); flash($("scopy"), "✓ Copied"); }
+  catch { $("spbox").hidden = false; $("spbox").value = txt; $("spbox").select(); flash($("scopy"), "Copy the text below"); }
+};
+function pasteText(txt) {
+  try { if (applySettings(JSON.parse(txt))) { $("spbox").hidden = true; flash($("spaste"), "✓ Applied"); return; } } catch {}
+  flash($("spaste"), "Not valid settings");
+}
+$("spaste").onclick = async () => {
+  try { const txt = await navigator.clipboard.readText(); if (txt.trim().startsWith("{")) return pasteText(txt); } catch {}
+  $("spbox").hidden = false; $("spbox").value = ""; $("spbox").focus();
+};
+$("spbox").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); pasteText($("spbox").value); } });
+// Site defaults: preset.json (same format as Copy settings), applied once the car is placed.
+var presetSettings = null, presetApplied = false;
+fetch("preset.json").then(r => r.ok ? r.json() : null).then(p => { presetSettings = p; applyPreset(); }).catch(() => {});
+function applyPreset() {
+  if (presetApplied || !presetSettings || (!car && carExpected)) return;
+  presetApplied = true; applySettings(presetSettings);
+}
 $("cp").oninput = () => { placeCar(); followCar(); }; $("sc").onchange = placeCar;
 $("ps").oninput = () => cloudMat && (cloudMat.uniforms.size.value = +$("ps").value);
 function applyGroundBrightness() {
@@ -377,6 +428,47 @@ function applyVignette() {
 }
 $("vg").oninput = applyVignette; applyVignette();
 $("br").oninput = () => cloudMat && (cloudMat.uniforms.gain.value = +$("br").value);
+// Real Moon / Sun for the clip's place and time (sky.json: scene yaw + elevation;
+// computed offline from GPS + clock, published without location or time).
+function moonTexture(illum, waxing) {
+  const n = 128, c = document.createElement("canvas"); c.width = c.height = n;
+  const g = c.getContext("2d"), img = g.createImageData(n, n);
+  const ci = 2 * illum - 1, si = Math.sqrt(Math.max(0, 1 - ci * ci)) * (waxing ? 1 : -1);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const u = (x + 0.5) / n * 2 - 1, v = (y + 0.5) / n * 2 - 1, r2 = u * u + v * v, k = 4 * (y * n + x);
+    const rr = 0.42;   // disc radius (rest is halo)
+    const du = u / rr, dv = v / rr, d2 = du * du + dv * dv;
+    if (d2 <= 1) { const z = Math.sqrt(1 - d2);
+      const lit = Math.max(0, du * si + z * ci), b = 30 + 225 * Math.min(1, lit * 1.4);
+      let tex = 1;   // a few soft darker "maria"
+      for (const [mx, my, mr] of [[-0.3, -0.25, 0.3], [0.15, -0.35, 0.22], [0.25, 0.1, 0.25], [-0.1, 0.35, 0.2]])
+        tex -= 0.16 * Math.exp(-((du - mx) ** 2 + (dv - my) ** 2) / (mr * mr));
+      img.data[k] = b * tex; img.data[k + 1] = b * tex; img.data[k + 2] = (b + 10) * tex; img.data[k + 3] = 255; }
+    else { const h = Math.max(0, 1 - (Math.sqrt(r2) - rr) / (1 - rr)); img.data[k] = 200; img.data[k + 1] = 210;
+      img.data[k + 2] = 235; img.data[k + 3] = 90 * h * h * illum; } }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+let skyBody = null;
+fetch("sky.json").then(r => r.ok ? r.json() : null).then(sk => {
+  if (!sk) return;
+  const up = sk.sun.elev_deg > -0.8;   // sun above the horizon: daylight
+  const b = up ? sk.sun : sk.moon;
+  const e = THREE.MathUtils.degToRad(b.elev_deg), dir = new THREE.Vector3(
+    Math.cos(e) * Math.cos(b.angle), Math.cos(e) * Math.sin(b.angle), Math.sin(e));
+  sun.position.copy(dir).multiplyScalar(100);
+  sun.color.setHex(up ? 0xfff2dd : 0xb8c8ff);
+  sun.intensity = up ? 2.5 : 0.6 + 1.4 * sk.moon.illum;
+  if (hemi?.isHemisphereLight) hemi.intensity = up ? 1.0 : 0.35;
+  const mat = new THREE.SpriteMaterial({ map: up ? null : moonTexture(sk.moon.illum, sk.moon.waxing),
+    color: up ? 0xfff6d0 : 0xffffff, fog: false, depthWrite: false });
+  skyBody = new THREE.Sprite(mat);
+  skyBody.scale.setScalar(up ? 60 : 75);   // about 4x the real size, so it reads on a phone
+  skyBody.position.copy(dir).multiplyScalar(1000);
+  sky.add(skyBody);
+  $("sskyl").hidden = false;
+  $("ssky").onchange = () => { skyBody.visible = $("ssky").checked; };
+}).catch(() => {});
 $("sp").onchange = () => pathLine && (pathLine.visible = $("sp").checked);
 $("sg").onchange = () => ground && (ground.visible = $("sg").checked);
 $("sfill").onchange = applyFiller;
@@ -443,9 +535,9 @@ function applyReflections() {
 function carFinish(root) {
   root.traverse(o => { const m = o.isMesh && o.material; if (!m || !m.isMeshStandardMaterial) return;
     const n = (m.name || "").toLowerCase();
-    if (n === "material_2125765635") { m.metalness = 0.55; m.roughness = 0.32;
+    if (n === "material_2125765635") { m.metalness = 1; m.roughness = 0.05; m.color.setHex(0xb4b8be);
       if (m.isMeshPhysicalMaterial) { m.clearcoat = 1; m.clearcoatRoughness = 0.03; } }
-    else if (/glass|mirror|black_reflection|black_base/.test(n)) { m.roughness = 0.04; m.metalness = 0.1; }
+    else if (/glass|mirror|black_reflection|black_base/.test(n)) { m.roughness = 0.02; m.metalness = 0.6; }
     else if (/chrome|iron/.test(n)) { m.metalness = 1; m.roughness = 0.12; } });
 }
 $("rf").oninput = applyReflections;

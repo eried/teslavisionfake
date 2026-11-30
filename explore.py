@@ -131,6 +131,12 @@ def build(chunk: Path, max_points: int = 3_000_000, out: Path | None = None, ext
         "cloud_source": cloud.name, "points": int(len(p))}), encoding="utf-8")
     _write_telemetry(chunk, out)
     _write_envmaps(chunk, out)
+    try:  # real Moon / Sun direction (no location or time is written)
+        import sky
+        if not sky.build(chunk, out):
+            (out / "sky.json").unlink(missing_ok=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"sky skipped: {exc}")
     import pipeline
     cfg = pipeline.load_yaml(ROOT / "config.yaml")
     ac = cfg.get("anim") or {}

@@ -22,8 +22,7 @@ import pipeline
 
 
 def extract_plates(chunk: Path, fps: int, dest: Path, size: tuple[int, int], crop=(724, 470)) -> int:
-    cfg = pipeline.load_yaml(pipeline.ROOT / "config.yaml")
-    cams = pipeline.load_yaml(pipeline.ROOT / "cameras.yaml")
+    cfg, cams = pipeline.configs_for_chunk(chunk)
     ref = next((c for c, s in (cams.get("cameras") or {}).items() if s and s.get("ref_sensor")), "front")
     manifest = pipeline.load_manifest(cfg)
     chunk_info = next(c for c in manifest["chunks"] if c["id"] == chunk.name)

@@ -167,17 +167,26 @@ def build(chunk: Path, out_glb: Path, texel_m: float = 0.05, mesh_step: int = 3,
         if img is None:
             continue
         u, v = uv[ok, 0], uv[ok, 1]
-        if msk is not None:
-            keep = msk[np.clip(v.astype(int), 0, msk.shape[0] - 1), np.clip(u.astype(int), 0, msk.shape[1] - 1)] > 127
-        else:
-            keep = np.ones(len(u), bool)
+        # Feather towards the image border and masked areas (hood, road users):
+        # hard cut-offs repeated frame after frame left a saw-tooth on the road.
+        okm = (msk > 127) if msk is not None else np.ones(img.shape[:2], bool)
+        okm = okm.copy()
+        okm[[0, -1], :] = False
+        okm[:, [0, -1]] = False
+        ramp = 0.06 * max(img.shape[:2])
+        feather = np.clip(cv2.distanceTransform(okm.astype(np.uint8), cv2.DIST_L2, 3) / ramp, 0, 1)
+        fu = np.clip(u.astype(int), 0, okm.shape[1] - 1)
+        fv = np.clip(v.astype(int), 0, okm.shape[0] - 1)
+        fw = feather[fv, fu]
+        keep = fw > 0
+        fw = fw[keep]
         idx_sel = np.flatnonzero(sel)[np.flatnonzero(ok)[keep]]
         d = dist[idx_sel]
         # Grazing angle: height of the camera above the texel vs distance. Very
         # flat views smear (and project trees onto the ground), so weight them down.
         dz = C[2] - P[idx_sel, 2]
         elev = np.clip(dz / np.maximum(d, 1e-3), 0.0, 1.0)
-        w = cam_w.get(cname, 0.5) * elev ** 1.5 / np.maximum(d, 2.0) ** 2
+        w = cam_w.get(cname, 0.5) * fw * elev ** 1.5 / np.maximum(d, 3.0) ** 1.2
         col = envmap._bilinear(img, u[keep].astype(np.float32), v[keep].astype(np.float32))
         sub_tex = tex[sl].reshape(-1, 3)
         sub_w = wsum[sl].reshape(-1)
@@ -199,12 +208,28 @@ def build(chunk: Path, out_glb: Path, texel_m: float = 0.05, mesh_step: int = 3,
     n_lab, lab = cv2.connectedComponents(far.astype(np.uint8), connectivity=4)
     border = np.unique(np.r_[lab[0], lab[-1], lab[:, 0], lab[:, -1]])
     enclosed = far & ~np.isin(lab, border)
+    # Unseen patches inside the measured corridor (behind trees, open to the side)
+    # are filled too; only ground outside the reconstruction stays dark.
+    meas_tex = cv2.remap(measured.astype(np.uint8) * 255, MX, MY, cv2.INTER_NEAREST) > 0
+    enclosed |= far & meas_tex
     if enclosed.any():
         small = cv2.resize(tex, (W // 8, Ht // 8), interpolation=cv2.INTER_AREA)
         m = cv2.resize(enclosed.astype(np.uint8) * 255, (W // 8, Ht // 8), interpolation=cv2.INTER_LINEAR)
         small = cv2.inpaint(small, (m > 0).astype(np.uint8) * 255, 6, cv2.INPAINT_TELEA)
         tex[enclosed] = cv2.resize(small, (W, Ht), interpolation=cv2.INTER_LINEAR)[enclosed]
     tex[far & ~enclosed] = (26, 27, 30)   # never seen by a camera: dark night ground
+    # Filler layer: texels no camera saw are estimated. Mute them (half saturation,
+    # a bit darker) and write <name>_filler.png (white = measured, black = filler)
+    # so the viewer can show or hide the estimate.
+    filler = far & enclosed
+    if filler.any():
+        grey = tex[filler].astype(np.float32).mean(axis=1, keepdims=True)
+        tex[filler] = np.clip((0.5 * tex[filler] + 0.5 * grey) * 0.8, 0, 255).astype(np.uint8)
+    fmask = np.where(far, 0, 255).astype(np.uint8)
+    fs = min(1.0, 4096 / max(W, Ht))
+    fmask = cv2.resize(fmask, (max(1, int(W * fs)), max(1, int(Ht * fs))), interpolation=cv2.INTER_AREA)
+    out_glb.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(out_glb.with_name(out_glb.stem + "_filler.png")), fmask)
     LOGGER.info("Ground texture %dx%d, %.0f%% of texels seen by a camera", W, Ht, 100 * seen.mean())
 
     # Mesh: height field on a coarser grid, UVs into the texture.

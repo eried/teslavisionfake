@@ -301,8 +301,7 @@ def smooth_car_path(chunk_dir: Path, sigma_frames: float = 2.0, outlier_m: float
     try:
         import metric_fix
         import pipeline
-        cfg = pipeline.load_yaml(pipeline.ROOT / "config.yaml")
-        cams = pipeline.load_yaml(pipeline.ROOT / "cameras.yaml")
+        cfg, cams = pipeline.configs_for_chunk(chunk_dir)
         ref = next((c for c, sp in (cams.get("cameras") or {}).items() if sp and sp.get("ref_sensor")), "front")
         chunk = next(c for c in pipeline.load_manifest(cfg)["chunks"] if c["id"] == chunk_dir.name)
         kmh = metric_fix.frame_speeds(chunk_dir, Path(chunk["cameras"][ref]["path"]), [f["frame"] for f in frames])

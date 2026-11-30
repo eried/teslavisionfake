@@ -94,6 +94,18 @@ def work_dir(cfg: dict) -> Path:
     return (ROOT / cfg.get("work_dir", "work")).resolve()
 
 
+def configs_for_chunk(chunk_dir: Path) -> tuple[dict, dict]:
+    """(config, cameras) of the run a chunk belongs to: the config*.yaml whose
+    work_dir holds it (config_car.yaml -> cameras_car.yaml), else config.yaml."""
+    parent = Path(chunk_dir).resolve().parent
+    for path in sorted(ROOT.glob("config*.yaml")):
+        cfg = load_yaml(path)
+        if work_dir(cfg) == parent:
+            cams = ROOT / path.name.replace("config", "cameras", 1)
+            return cfg, load_yaml(cams if cams.exists() else ROOT / "cameras.yaml")
+    return load_yaml(ROOT / "config.yaml"), load_yaml(ROOT / "cameras.yaml")
+
+
 def input_dir(cfg: dict) -> Path:
     return (ROOT / cfg.get("input_dir", "input")).resolve()
 

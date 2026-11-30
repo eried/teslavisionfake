@@ -27,6 +27,8 @@
   #help { margin-top: 10px; }
   #err { color: #ff8b8b; margin-top: 6px; }
   #credit { position: fixed; right: 10px; bottom: 8px; color: var(--muted); font-size: 11px; }
+  #vign { position: fixed; inset: 0; pointer-events: none; z-index: 1; }
+  #panel, #dash { z-index: 2; }
   #video { position: fixed; inset: 0; background: #000e; display: none; align-items: center; justify-content: center; z-index: 10; }
   #video video { max-width: 96vw; max-height: 86vh; border-radius: 6px; }
   #video .close { position: absolute; top: max(12px, env(safe-area-inset-top)); right: 12px; font-size: 18px; padding: 8px 14px; }
@@ -85,8 +87,10 @@
     <button id="gear" aria-label="Settings">⚙</button>
   </div>
   <div id="settings">
-    <label>Point size <input id="ps" type="range" min="0.02" max="0.4" step="0.01" value="0.08"></label>
-    <label>Brightness <input id="br" type="range" min="0.5" max="4" step="0.1" value="1.8"></label>
+    <label>Point size <input id="ps" type="range" min="0.02" max="1.2" step="0.01" value="0.08"></label>
+    <label>Point brightness <input id="br" type="range" min="0.5" max="4" step="0.1" value="1.8"></label>
+    <label>Ground brightness <input id="gb" type="range" min="0.15" max="1.5" step="0.05" value="1"></label>
+    <label>Vignette <input id="vg" type="range" min="0" max="1" step="0.05" value="0.3"></label>
     <label>HD (more points, sharper ground) <input id="hd" type="checkbox"></label>
     <label>Show ground <input id="sg" type="checkbox" checked></label>
     <label id="sfl" hidden title="Ground no camera saw (estimated, muted colour)">Show filler (estimated ground) <input id="sfill" type="checkbox" checked></label>
@@ -112,6 +116,7 @@
     <span class="muted" id="d-hdt">0°</span></div>
   <div class="row muted"><span id="d-t">0.0 s</span><span id="d-ap"></span><span id="d-m">0 m</span></div>
 </div>
+<div id="vign"></div>
 <div id="pos"><label><span>Car position</span> <input id="cp" type="range" min="0" max="1000" value="120" aria-label="Car position"></label></div>
   <div id="actions">
     <button id="drive">▶ Drive</button>
@@ -182,7 +187,7 @@ $("gear").onclick = () => { $("panel").classList.toggle("open"); $("gear").class
 const meta = await (await fetch("path.json")).json();
 // Car telemetry (decrypted TeslaCam originals only; no GPS position is published).
 let tele = null;
-document.body.append($("dash"));   // out of the panel (its backdrop-filter would contain a fixed child)
+document.body.append($("dash"), $("vign"));   // out of the panel (its backdrop-filter would contain a fixed child)
 try { const r = await fetch("telemetry.json"); if (r.ok) tele = await r.json(); } catch {}
 if (tele) { $("sdashl").hidden = false; $("dash").classList.add("on"); }
 $("sdash").onchange = () => $("dash").classList.toggle("on", $("sdash").checked && !!tele);
@@ -250,6 +255,7 @@ function loadGround() {
     ground.visible = $("sg").checked;
     scene.add(ground);
     lowerOuter();
+    applyGroundBrightness();
     // Filler mask (white = seen by a camera, black = estimated); optional.
     new THREE.TextureLoader().load(file.replace(".glb", "_filler.png"), t => {
       t.flipY = false;   // same orientation as the glTF texture
@@ -350,6 +356,17 @@ $("spin").onclick = () => {
 $("drive").onclick = () => { driving = !driving; $("drive").classList.toggle("on", driving); };
 $("cp").oninput = () => { placeCar(); followCar(); }; $("sc").onchange = placeCar;
 $("ps").oninput = () => cloudMat && (cloudMat.uniforms.size.value = +$("ps").value);
+function applyGroundBrightness() {
+  ground?.traverse(o => o.isMesh && o.material.color.setScalar(+$("gb").value));
+}
+$("gb").oninput = applyGroundBrightness;
+function applyVignette() {
+  const v = +$("vg").value;
+  $("vign").style.background = v > 0
+    ? `radial-gradient(ellipse at center, transparent ${Math.round(70 - 40 * v)}%, rgba(0,0,0,${(0.35 + 0.6 * v).toFixed(2)}) 100%)`
+    : "none";
+}
+$("vg").oninput = applyVignette; applyVignette();
 $("br").oninput = () => cloudMat && (cloudMat.uniforms.gain.value = +$("br").value);
 $("sp").onchange = () => pathLine && (pathLine.visible = $("sp").checked);
 $("sg").onchange = () => ground && (ground.visible = $("sg").checked);

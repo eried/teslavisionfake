@@ -87,16 +87,18 @@
     <button id="gear" aria-label="Settings">⚙</button>
   </div>
   <div id="settings">
-    <label>Point size <input id="ps" type="range" min="0.02" max="1.2" step="0.01" value="0.08"></label>
-    <label>Point brightness <input id="br" type="range" min="0.5" max="4" step="0.1" value="1.8"></label>
-    <label>Ground brightness <input id="gb" type="range" min="0.15" max="1.5" step="0.05" value="1"></label>
-    <label>Vignette <input id="vg" type="range" min="0" max="1" step="0.05" value="0.3"></label>
+    <label>Point size <input id="ps" type="range" min="0.02" max="2" step="0.01" value="0.3"></label>
+    <label>Point brightness <input id="br" type="range" min="0.5" max="4" step="0.1" value="2.1"></label>
+    <label>Ground brightness <input id="gb" type="range" min="0.15" max="1.5" step="0.05" value="0.3"></label>
+    <label>Vignette <input id="vg" type="range" min="0" max="1" step="0.05" value="0.15"></label>
+    <label>Glow (bloom) <input id="bl" type="range" min="0" max="2" step="0.05" value="0.4"></label>
+    <label>Car reflections <input id="rf" type="range" min="0" max="4" step="0.1" value="1.5"></label>
     <label>HD (more points, sharper ground) <input id="hd" type="checkbox"></label>
     <label>Show ground <input id="sg" type="checkbox" checked></label>
     <label id="sfl" hidden title="Ground no camera saw (estimated, muted colour)">Show filler (estimated ground) <input id="sfill" type="checkbox" checked></label>
     <label>Show points <input id="spt" type="checkbox" checked></label>
-    <label>Show path <input id="sp" type="checkbox" checked></label>
-    <label>Show 10 m grid <input id="sgrid" type="checkbox"></label>
+    <label>Show path <input id="sp" type="checkbox"></label>
+    <label>Show 10 m grid <input id="sgrid" type="checkbox" checked></label>
     <label>Show car <input id="sc" type="checkbox" checked></label>
     <label id="sdashl" hidden>Show dashboard <input id="sdash" type="checkbox" checked></label>
   </div>
@@ -135,6 +137,10 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { PLYLoader } from "three/addons/loaders/PLYLoader.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 
 const $ = id => document.getElementById(id);
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
@@ -164,7 +170,7 @@ const sky = new THREE.Mesh(new THREE.SphereGeometry(1500, 32, 16), new THREE.Sha
     void main(){ float h = clamp(vW.z, 0.0, 1.0); gl_FragColor = vec4(mix(horizon, top, pow(h, 0.45)), 1.0); }`
 }));
 sky.renderOrder = -10; sky.frustumCulled = false; scene.add(sky);
-const grid = new THREE.GridHelper(600, 60, 0x333a44, 0x1d2228); grid.rotation.x = Math.PI / 2; grid.visible = false; scene.add(grid);
+const grid = new THREE.GridHelper(600, 60, 0x333a44, 0x1d2228); grid.rotation.x = Math.PI / 2; grid.visible = $("sgrid").checked; scene.add(grid);
 
 let wheels = [], wheelRadius = 0.369;
 let cloud, ground, cloudMat, pathLine, car, pathPts = [], headings = [], cum = [];
@@ -233,7 +239,7 @@ function loadCloud() {
       uniforms: { size: { value: +$("ps").value }, gain: { value: +$("br").value }, scale: { value: innerHeight / 2 } },
       vertexShader: `uniform float size; uniform float scale; varying vec3 vC;
         void main(){ vC = color; vec4 mv = modelViewMatrix * vec4(position,1.0);
-        gl_PointSize = clamp(size * scale / -mv.z, 1.0, 6.0); gl_Position = projectionMatrix * mv; }`,
+        gl_PointSize = clamp(size * scale / -mv.z, 1.0, 64.0); gl_Position = projectionMatrix * mv; }`,
       fragmentShader: `uniform float gain; varying vec3 vC;
         void main(){ vec2 d = gl_PointCoord - 0.5; if (dot(d,d) > 0.25) discard;
         gl_FragColor = vec4(min(vC * gain, 1.0), 1.0); }`,
@@ -293,6 +299,7 @@ if (pathPts.length) {
 if (pathPts.length) {
   const g = new THREE.BufferGeometry().setFromPoints(pathPts.map(p => p.clone().setZ(p.z - 1.25)));
   pathLine = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0x4ea1ff }));
+  pathLine.visible = $("sp").checked;
   scene.add(pathLine);
   const c = pathPts[Math.floor(pathPts.length / 2)];
   controls.target.copy(c); camera.position.set(c.x - 40, c.y - 60, c.z + 45);
@@ -314,7 +321,8 @@ try {
     car = new THREE.Group(); car.add(holder); scene.add(car);
     // Wheel pivots from the rigged export (Blender axle = local Y -> glTF -Z).
     m.traverse(o => { if (/^wheel_\d/.test(o.name)) wheels.push(o); });
-    window.viewerDebug = { wheels: () => wheels.map(w => +w.rotation.z.toFixed(3)) };
+    window.viewerDebug = { wheels: () => wheels.map(w => +w.rotation.z.toFixed(3)), scene, THREE };
+    carFinish(m); applyReflections();
     placeCar();
     if (matchMedia("(max-width: 720px)").matches) $("chase").click();   // phones: start close to the car
   });
@@ -332,6 +340,7 @@ function placeCar() {
   car.visible = $("sc").checked;
   for (const w of wheels) w.rotation.z = -s / wheelRadius;   // roll with distance travelled
   updateDash();
+  updateEnv();
 }
 let driving = false;
 controls.autoRotateSpeed = 1.2;
@@ -387,7 +396,59 @@ $("chase").onclick = () => { if (!car) return; const h = car.rotation.z, p = car
   controls.target.set(p.x, p.y, p.z + 0.8);
   camera.position.set(p.x - 9 * Math.cos(h), p.y - 9 * Math.sin(h), p.z + 3.5); };
 addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight); cloudMat && (cloudMat.uniforms.scale.value = innerHeight / 2); });
+  renderer.setSize(innerWidth, innerHeight); cloudMat && (cloudMat.uniforms.scale.value = innerHeight / 2);
+  composer?.setSize(innerWidth, innerHeight); bloom?.resolution.set(innerWidth, innerHeight); });
+// Glow: bloom post-process, built on first use (skipped entirely at 0).
+var composer = null, bloom = null;
+function applyBloom() {
+  const v = +$("bl").value;
+  if (v > 0 && !composer) {
+    composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), v, 0.6, 0.35);
+    composer.addPass(bloom); composer.addPass(new OutputPass());
+  }
+  if (bloom) bloom.strength = v;
+}
+if (isPhone) $("bl").value = 0;   // phones: no post-process by default
+$("bl").oninput = applyBloom; applyBloom();
+// Car reflections: equirect maps from the real cameras along the path
+// (env/index.json: [fraction, file, heading]; vehicle frame, centre = forward).
+var envList = [], envCur = -1;
+const envTex = {}, pmrem = new THREE.PMREMGenerator(renderer);
+fetch("env/index.json").then(r => r.ok ? r.json() : []).then(l => { envList = l; updateEnv(); }).catch(() => {});
+function updateEnv() {
+  if (!envList || !envList.length) return;
+  const f = $("cp").value / 1000;
+  let i = 0; while (i + 1 < envList.length && envList[i + 1][0] <= f) i++;
+  if (envList[i + 1] && f - envList[i][0] > envList[i + 1][0] - f) i++;
+  if (i === envCur) return;
+  envCur = i;
+  const [, file, h] = envList[i];
+  const use = t => { if (envCur !== i) return;
+    scene.environment = t;
+    // world (z up) -> map frame (y up, forward = +x, left = -z), undoing the heading
+    scene.environmentRotation.set(-Math.PI / 2, 0, -h, "XYZ"); };
+  if (envTex[file]) return use(envTex[file]);
+  new THREE.TextureLoader().load("env/" + file, t => {
+    t.mapping = THREE.EquirectangularReflectionMapping; t.colorSpace = THREE.SRGBColorSpace;
+    envTex[file] = pmrem.fromEquirectangular(t).texture; t.dispose(); use(envTex[file]);
+  });
+}
+function applyReflections() {
+  car?.traverse(o => { if (o.isMesh && o.material && "envMapIntensity" in o.material) o.material.envMapIntensity = +$("rf").value; });
+}
+// The car export lost its finishes (everything matte): clear-coated paint,
+// smooth glass / gloss black, polished chrome, so the street shows in them.
+function carFinish(root) {
+  root.traverse(o => { const m = o.isMesh && o.material; if (!m || !m.isMeshStandardMaterial) return;
+    const n = (m.name || "").toLowerCase();
+    if (n === "material_2125765635") { m.metalness = 0.55; m.roughness = 0.32;
+      if (m.isMeshPhysicalMaterial) { m.clearcoat = 1; m.clearcoatRoughness = 0.03; } }
+    else if (/glass|mirror|black_reflection|black_base/.test(n)) { m.roughness = 0.04; m.metalness = 0.1; }
+    else if (/chrome|iron/.test(n)) { m.metalness = 1; m.roughness = 0.12; } });
+}
+$("rf").oninput = applyReflections;
 let lastT = performance.now();
 renderer.setAnimationLoop(() => {
   const now = performance.now(), dt = Math.min((now - lastT) / 1000, 0.1); lastT = now;
@@ -399,7 +460,7 @@ renderer.setAnimationLoop(() => {
   sky.position.copy(camera.position);
   const dz = camera.position.distanceTo(controls.target);   // fog relative to zoom
   scene.fog.near = 150 + dz; scene.fog.far = 700 + 1.5 * dz;
-  controls.update(); renderer.render(scene, camera);
+  controls.update(); if (composer && +$("bl").value > 0) composer.render(); else renderer.render(scene, camera);
 });
 </script>
 </body>

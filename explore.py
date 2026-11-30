@@ -72,6 +72,33 @@ def _write_telemetry(chunk: Path, out: Path, hz: float = 12.0) -> None:
         "length_m": round(float(dist[-1]), 1), "rows": rows}), encoding="utf-8")
 
 
+def _write_envmaps(chunk: Path, out: Path, every: int = 8) -> None:
+    """Car reflections: every Nth equirect map from 09_env as env/NNN.jpg plus
+    env/index.json ([fraction of path, file, heading_rad]); maps are in the
+    vehicle frame at that point (centre = forward, left half = left)."""
+    import cv2
+    env_dir = out / "env"
+    shutil.rmtree(env_dir, ignore_errors=True)
+    cp = chunk / "09_env" / "car_path.json"
+    if not cp.exists():
+        return
+    frames = json.loads(cp.read_text(encoding="utf-8"))["frames"]
+    key = "smooth_position_m" if all("smooth_position_m" in f for f in frames) else "camera_position_m"
+    P = np.array([f[key] for f in frames])
+    cum = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
+    env_dir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for i in range(0, len(frames), every):
+        src = chunk / "09_env" / frames[i].get("env", "")
+        img = cv2.imread(str(src)) if src.is_file() else None
+        if img is None:
+            continue
+        name = f"{len(rows):03d}.jpg"
+        cv2.imwrite(str(env_dir / name), img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        rows.append([round(float(cum[i] / max(cum[-1], 1e-6)), 5), name, round(float(frames[i]["heading_rad"]), 5)])
+    (env_dir / "index.json").write_text(json.dumps(rows), encoding="utf-8")
+
+
 def build(chunk: Path, max_points: int = 3_000_000, out: Path | None = None, extras: bool = False,
           lite_points: int = 600_000) -> Path:
     out = out or (chunk / "11_explore")
@@ -103,6 +130,7 @@ def build(chunk: Path, max_points: int = 3_000_000, out: Path | None = None, ext
         "smoothed": smooth,
         "cloud_source": cloud.name, "points": int(len(p))}), encoding="utf-8")
     _write_telemetry(chunk, out)
+    _write_envmaps(chunk, out)
     import pipeline
     cfg = pipeline.load_yaml(ROOT / "config.yaml")
     ac = cfg.get("anim") or {}

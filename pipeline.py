@@ -1468,9 +1468,11 @@ def _colmap_dense(ws: Path, mesh_cfg: dict) -> Path:
     (stereo / "patch-match.cfg").write_text("".join(f"{n}\n__auto__, {n_src}\n" for n in names), encoding="utf-8")
     (stereo / "fusion.cfg").write_text("".join(f"{n}\n" for n in names), encoding="utf-8")
     size = str(int(mesh_cfg.get("colmap_max_image_size") or -1))
+    # mesh.colmap_iterations (default 5) trades depth quality for time (~linear).
+    extra = ["--PatchMatchStereo.num_iterations", str(int(mesh_cfg["colmap_iterations"]))]         if mesh_cfg.get("colmap_iterations") else []
     _colmap(["patch_match_stereo", "--workspace_path", str(ws), "--workspace_format", "COLMAP",
              "--PatchMatchStereo.geom_consistency", "1", "--PatchMatchStereo.max_image_size", size,
-             "--PatchMatchStereo.gpu_index", str(mesh_cfg.get("colmap_gpu_index", 0))])
+             "--PatchMatchStereo.gpu_index", str(mesh_cfg.get("colmap_gpu_index", 0))] + extra)
     fused = ws / "fused.ply"
     _colmap(["stereo_fusion", "--workspace_path", str(ws), "--workspace_format", "COLMAP",
              "--input_type", "geometric", "--output_path", str(fused),
@@ -1526,8 +1528,9 @@ def stage_dense(cfg: dict, chunk_id: str | None = None, force: bool = False, exp
             # GPU (CUDA) PatchMatch in COLMAP; the official OpenMVS Windows build is CPU-only.
             fused = _colmap_dense(undist, mesh_cfg)
             # InterfaceCOLMAP picks up <workspace>/fused.ply + fused.ply.vis as the dense cloud.
-            run_cmd([str(iface), "-i", str(undist), "-o", str(dense_mvs),
-                     "--image-folder", str(undist / "images")])
+            if not mesh_cfg.get("dense_only"):
+                run_cmd([str(iface), "-i", str(undist), "-o", str(dense_mvs),
+                         "--image-folder", str(undist / "images")])
             shutil.copy2(fused, dense_ply)
         else:
             run_cmd([str(iface), "-i", str(undist), "-o", str(scene),
@@ -1536,6 +1539,11 @@ def stage_dense(cfg: dict, chunk_id: str | None = None, force: bool = False, exp
             run_cmd([str(densify), str(scene), "--resolution-level", lvl, "-w", str(dense_dir)])
         if dense_ply.exists():
             shutil.copy2(dense_ply, dense_dir / "dense.ply")
+        if mesh_cfg.get("dense_only"):
+            # The viewers only need dense.ply + per-view depth maps; skip the
+            # OpenMVS mesh and texture (about an hour per chunk on the CPU build).
+            LOGGER.info("%s: dense cloud %s (mesh.dense_only: no mesh / texture)", chunk["id"], dense_dir / "dense.ply")
+            continue
         run_cmd([str(recmesh), str(dense_mvs if dense_mvs.exists() else scene),
                  "-p", str(dense_ply if dense_ply.exists() else ""),
                  "--decimate", str(mesh_cfg.get("decimate") or 0.5),

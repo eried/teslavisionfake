@@ -280,6 +280,25 @@ photogrammetry or splat training, but per-frame learned perception fused into a
 python occ_v3.py work_car\chunk_01 --voxel 0.2
 ```
 
+#### Any minute, no COLMAP (`occ_minute.py`, `docs/m/`)
+
+The same occupancy for every decrypted TeslaCam minute in minutes instead of hours:
+
+- poses from the car's own SEI telemetry (speed integrated along the compass heading);
+  camera sync from the ~10 Hz telemetry update ticks (pillars +1, repeaters −1 frame);
+- the rig in `rig_car.json` (solved chunk_01 rotations in the vehicle frame, measured
+  positions, published lenses); fisheye views are resampled to pinhole;
+- depth / semantics / fusion from `occ_v3.py`; depth scale per view from the road plane
+  under the known camera height; road grade from the front camera's road heights;
+- fused in ~100 m segments along the drive; output `docs/m/<eN_mM>/` (event / minute
+  index; the clip-name mapping stays in the git-ignored `work_min/names.json`).
+
+```text
+python occ_minute.py input\from_car\decrypted 2026-11-27_19-46-25   # one minute
+python occ_minute.py --all input\from_car\decrypted                  # all new minutes + docs/m/index.html
+python occ_minute.py --build-rig work_car\chunk_01                   # only to rebuild rig_car.json
+```
+
 ## Third-party car model
 
 The animation uses "2025 Tesla Model Y" by **BloxBloger** on Sketchfab

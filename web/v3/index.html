@@ -129,6 +129,7 @@
   <div id="more">
     <a class="lnk" href="../">v1 viewer</a>
     <a class="lnk" href="../v2/">v2: splats</a>
+    <a class="lnk" id="vmin" href="../minute/v3/">Full minute</a>
     <button id="scopy" title="Copy all settings, car position and camera view">⧉ Copy settings</button>
     <button id="spaste" title="Paste settings copied earlier">Paste settings</button>
     <textarea id="spbox" hidden placeholder="Paste settings here, then press Enter" rows="2"
@@ -178,6 +179,7 @@ document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 // Shared assets (car, path, telemetry) live in the v1 site one folder up; occupancy data here.
 const S = f => "../" + f;
+if (/\/minute\//.test(location.pathname)) { $("vmin").href = "../../v3/"; $("vmin").textContent = "Crash clip (19 s)"; }
 const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 3000);
 camera.up.set(0, 0, 1);
 const controls = new OrbitControls(camera, renderer.domElement);

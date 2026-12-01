@@ -145,7 +145,9 @@ def build(chunk: Path, max_points: int = 3_000_000, out: Path | None = None, ext
     car = str(rigged) if rigged and rigged.exists() else ac.get("car_model")
     car_path = (ROOT / car) if car and not Path(car).is_absolute() else (Path(car) if car else None)
     if car_path and car_path.exists() and car_path.suffix.lower() == ".glb":
-        shutil.copy2(car_path, out / "car.glb")
+        dst = out / "car.glb"
+        if not (dst.exists() and dst.stat().st_size == car_path.stat().st_size):
+            shutil.copy2(car_path, dst)
         (out / "car.json").write_text(json.dumps({
             # the rigged export is already normalised (front = +X, metres, on the ground)
             "yaw_deg": 0.0 if (rigged and rigged.exists()) else float(ac.get("car_yaw_deg") or 0),

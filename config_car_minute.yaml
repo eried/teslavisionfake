@@ -1,0 +1,157 @@
+# Whole decrypted minute as work_car/chunk_02 (manifest entry 0-44.6 s; frames are
+# clipped to the window every camera covers after the sync offsets). Same settings
+# as config_car.yaml except: 10 fps (2.2 m between frames at 80 km/h keeps
+# matching time ~linear), COLMAP CUDA dense (depth maps for splat/occupancy),
+# dense on the front + pillar views only, no OpenMVS mesh/texture (unused by the viewers).
+#   .venv\Scripts\python pipeline.py frames --chunk chunk_02 --config config_car_minute.yaml --cameras cameras_car.yaml --no-pause
+# Decrypted TeslaCam originals (dashcam.tesla.com) with SEI telemetry.
+# Defaults tuned for a Windows 11 laptop with an RTX 5070 Ti (12 GB).
+# Edit as needed; then re-run only the stages you care about (use --force to redo).
+
+input_dir: input/from_car/decrypted
+work_dir: work_car
+
+# How TeslaCam minutes are turned into projects:
+#   chunks — default. Each one-minute timestamp group becomes work/chunk_01, chunk_02, ...
+#   first  — only the first/richest group (a quick test).
+clips: chunks
+
+# Frames per second extracted from each camera. 5 keeps neighbouring frames
+# about 2–4 m apart at road speed, which COLMAP needs at night. Lower to 2–3 for
+# long daytime drives if alignment is slow.
+fps: 10
+
+# Longest image edge after extraction. 1280 is half-res for typical HW4 clips
+# and is the safe first try on 12 GB. Set 0 to keep native resolution.
+max_width: 0
+
+sync:
+  # Viewer / app exports carry a HUD strip (speed, blinkers, icons). When it is
+  # present, offsets are fitted automatically from its changes before the editor
+  # opens. USB TeslaCam originals have no strip and are left to the editor.
+  hud_auto: false
+
+mask:
+  yolo: true
+  # SAM 2 is optional and off by default (harder to install on Windows).
+  sam2: false
+  # yolov8n-seg.pt is small and fine for a first pass. Upgrade to s/m later if needed.
+  yolo_model: yolov8n-seg.pt
+  yolo_conf: 0.35
+  classes: [person, bicycle, car, motorcycle, bus, truck]
+  ego_auto: true
+  ego_templates: masks/ego_native
+  dilate_px: 7
+  # YOLO detections larger than this share of the frame are ignored (glare, own car).
+  yolo_max_area: 0.5
+  # Mask a burned-in Tesla app/viewer chrome bar at the bottom of the frame.
+  # auto: detect a dark full-width HUD (app exports / screen recordings).
+  # USB TeslaCam originals normally have no bar and are left alone.
+  # Set to a pixel height (e.g. 56) or 0 to force on/off.
+  hud_bottom: 0
+
+colmap:
+  # Tesla cameras are wide and distorted. OPENCV is a reasonable default.
+  camera_model: OPENCV
+  # global (COLMAP 4 global_mapper): on the night test clip it registered all
+  # 558 images in ~30 s, while incremental split into many 14-frame pieces.
+  # Global can mis-scale segments of straight forward driving; with a HUD strip
+  # the align stage repairs that from the speed read-out (hud_metric_fix).
+  mapper: global
+  global_min_num_matches: 40
+  # Pass 2 keeps the solved rig rotations but pins camera positions to
+  # cameras.yaml approximate_rig (metres). Without it the global mapper drifted
+  # the rig to absurd baselines (rear camera 17 m from the front one).
+  fix_rig_translation: true
+  hud_metric_fix: true
+  # auto: try GPU SIFT, then retry on CPU if the official CUDA build
+  # does not include kernels for Blackwell (sm_120).
+  use_gpu: auto
+  # sift (classic) or aliked (learned features + LightGlue; often better at night).
+  features: aliked
+  max_features: 2048
+  # Lower = more SIFT features in dark / low-contrast footage (COLMAP default 0.00667).
+  sift_peak_threshold: 0.004
+  # Relaxed mapper start-up for hard footage (COLMAP defaults: 16, 100, 30, 15).
+  init_min_tri_angle: 8
+  init_min_num_inliers: 50
+  abs_pose_min_num_inliers: 20
+  min_num_matches: 15
+  sequential_overlap: 20
+  ba_refine_sensor_from_rig: true
+  # Images used only to detect features (colors still come from the frames).
+  # The rear camera is lit by the car's own red tail lights, a light pool that
+  # moves with the car; its green channel barely sees that light.
+  feature_preprocess:
+    back: green_clahe
+    "*": clahe
+
+mesh:
+  # Dense textured mesh (OpenMVS) is optional and OFF by default.
+  # It is the slowest stage; enable it or run menu item 5 when you want it.
+  enabled: false
+  # OpenMVS resolution-level: 0 = full, 1 = half, 2 = quarter.
+  # Low-res exports (736 px) need full resolution; use 1 for 2-4K originals on 12 GB.
+  resolution_level: 0
+  decimate: 0.5
+  # Cameras to leave out of dense (none: the rear fisheye is split into three
+  # pinhole views by dense_prep.py).
+  exclude_cameras: [back, left_repeater, right_repeater]
+  # Constant white balance for cameras tinted by the car's own lights.
+  white_balance: [back]
+  undistort_max_size: 2900
+  dense_backend: colmap
+  colmap_max_image_size: 1280
+  colmap_sources: 8
+  colmap_iterations: 4
+  # depth maps + fused cloud only; skip OpenMVS ReconstructMesh / TextureMesh
+  dense_only: true
+
+splat:
+  # auto: Brush (easiest, no CUDA compile), else Postshot, else Nerfstudio splatfacto.
+  # splatfacto-big is never used (too much VRAM for 12 GB).
+  backend: auto
+  total_steps: 15000
+  # Cap at 3–5 million Gaussians so training fits in 12 GB.
+  max_splats: 4000000
+  max_image_size: 1280
+
+# 3D-printable export (stage "print", cleanup editor "clean").
+# The street corridor becomes a closed heightfield solid with colors.
+print:
+  cell: 0.10          # grid cell, metres (0.1-0.2 for full-res footage)
+  corridor: 20.0      # metres either side of the driven path
+  z_max_m: 25.0       # keep tree tops up to this height above the road
+  # Automatic cleanup of the height field. Reviewed 2026-11-29: spikes were mostly
+  # trees, posts and parked cars, floaters branches and snow, so both are kept.
+  remove_spikes: false
+  remove_floaters: false
+  length_mm: 180      # longest side of the print
+  base_mm: 3.0
+  z_exag: 1.0         # vertical exaggeration
+  palette: 0          # 0 = full color 3MF; 4 = quantise for a 4-filament AMS
+  cam_height_m: 1.30  # front camera height above the road; sets metric scale
+
+# Animation (stage "anim"): a car matchmoved into the real front-camera video.
+anim:
+  view: plate          # plate (over real video) | chase (virtual camera)
+  res: 1448x940
+  samples: 24
+  fps: 25
+  lead_m: 12           # how far ahead of our camera the car drives
+  # Downloaded Model Y (.glb/.fbx/.obj/.blend). Auto-scaled to 4.79 m, grounded,
+  # long axis along travel; use car_yaw_deg 180 if it drives backwards.
+  # Suggested: Sketchfab "2025 Tesla Model Y" by BloxBloger (CC BY-NC, credit the author).
+  car_model: models/model_y_2025.glb
+  car_yaw_deg: 180    # the BloxBloger model faces -X
+  # Restyled + wheel-rigged export used by the web viewer (blender_anim.py --export-car).
+  viewer_car_model: models/model_y_rigged.glb
+  viewer_max_points: 3000000
+  # Attribution burned into the video (CC BY-NC requires crediting the author).
+  credit: ""   # attribution lives in README.md
+  color: "0.045,0.048,0.052"   # dark grey (Stealth Grey-like); "keep" = model's own paint
+
+pause_between_stages: true
+
+# Length of each reconstruction project, in seconds, after the in/out range is chosen.
+chunk_duration_sec: 60

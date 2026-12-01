@@ -1,0 +1,674 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0f12">
+<title>Explore reconstruction</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --bg:#16191ee6; --line:#2a2f36; --muted:#8b939c; --accent:#4cc38a; }
+  html, body { margin: 0; height: 100%; background: #0d0f12; color: #e6e8ea; font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
+  canvas { display: block; touch-action: none; }
+  #panel { position: fixed; top: 12px; left: 12px; width: 260px; background: var(--bg); border: 1px solid var(--line);
+           border-radius: 10px; padding: 12px 14px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  #head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  #head h1 { font-size: 14px; margin: 0; }
+  #gear { display: none; }
+  .muted { color: var(--muted); font-size: 12px; }
+  label { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; }
+  input[type=range] { width: 130px; accent-color: var(--accent); }
+  input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
+  button, #links a { background: #262a30; color: #e6e8ea; border: 1px solid #2f343b; border-radius: 8px; padding: 6px 10px;
+           cursor: pointer; font: inherit; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+  button.on { outline: 2px solid var(--accent); outline-offset: -1px; }
+  #actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  #links { display: contents; }
+  #help { margin-top: 10px; }
+  #err { color: #ff8b8b; margin-top: 6px; }
+  #credit { position: fixed; right: 10px; bottom: 8px; color: var(--muted); font-size: 11px; }
+  #vign { position: fixed; inset: 0; pointer-events: none; z-index: 1; }
+  #panel, #dash { z-index: 2; }
+  #video { position: fixed; inset: 0; background: #000e; display: none; align-items: center; justify-content: center; z-index: 10; }
+  #video video { max-width: 96vw; max-height: 86vh; border-radius: 6px; }
+  #video .close { position: absolute; top: max(12px, env(safe-area-inset-top)); right: 12px; font-size: 18px; padding: 8px 14px; }
+
+  #dash { position: fixed; top: 12px; right: 12px; width: 210px; background: var(--bg); border: 1px solid var(--line);
+          border-radius: 10px; padding: 10px 12px; display: none; grid-template-columns: 1fr 1fr; gap: 8px 10px;
+          backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); font-variant-numeric: tabular-nums; }
+  #dash.on { display: grid; }
+  #dash { pointer-events: none; }
+  #dash .spd { grid-column: 1 / 3; display: flex; align-items: baseline; justify-content: space-between; }
+  #dash .spd b { font-size: 34px; font-weight: 650; line-height: 1; }
+  #dash .spd .blink { font-size: 20px; color: #3a3f46; letter-spacing: 6px; }
+  #dash .spd .blink i { font-style: normal; } #dash .spd .blink i.on { color: var(--accent); }
+  #dash .cell { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  #dash .bar { width: 100%; height: 8px; background: #262a30; border-radius: 4px; overflow: hidden; }
+  #dash .bar div { height: 100%; width: 0; background: var(--accent); }
+  #dash svg { width: 54px; height: 54px; }
+  #dash .row { grid-column: 1 / 3; display: flex; justify-content: space-between; }
+  /* Phones / narrow screens: compact bottom bar, settings in a sheet. */
+  @media (max-width: 720px), (pointer: coarse) and (max-height: 520px) {
+    #panel { top: auto; left: 0; right: 0; bottom: 0; width: auto; border-radius: 14px 14px 0 0; border-width: 1px 0 0;
+             padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); }
+    #head h1 { font-size: 13px; }
+    #stats { font-size: 11px; }
+    #gear { display: inline-flex; padding: 6px 12px; font-size: 16px; }
+    #settings { display: none; }
+    #panel.open #settings { display: block; max-height: 40vh; overflow: auto; }
+    #pos { margin-top: 6px; }
+    #pos input { width: 100%; }
+    #pos label { display: block; margin-top: 4px; }
+    #pos label span { display: none; }
+    input[type=range] { height: 28px; }
+    #actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
+    #actions button, #links a { padding: 10px 2px; font-size: 13px; min-height: 42px; }
+    #help { display: none; }
+    #panel.open #help { display: block; }
+    #credit { display: none; }
+    #dash { top: max(8px, env(safe-area-inset-top)); right: 8px; left: 8px; width: auto; grid-template-columns: 1.4fr 1fr 1fr 1fr;
+            padding: 6px 10px; gap: 4px 8px; }
+    #dash .spd { grid-column: auto; flex-direction: column; align-items: flex-start; }
+    #dash .spd b { font-size: 26px; }
+    #dash svg { width: 40px; height: 40px; }
+    #dash .row { grid-column: 1 / 5; }
+  }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<div id="panel">
+  <div id="head">
+    <div><h1>Street reconstruction</h1><div class="muted" id="stats">Loading…</div></div>
+    <button id="gear" aria-label="Settings">⚙</button>
+  </div>
+  <div id="settings">
+    <label>Point size <input id="ps" type="range" min="0.02" max="2" step="0.01" value="0.11"></label>
+    <label>Point brightness <input id="br" type="range" min="0.5" max="4" step="0.1" value="1"></label>
+    <label>Ground brightness <input id="gb" type="range" min="0.03" max="1.5" step="0.01" value="0.26"></label>
+    <label>Vignette <input id="vg" type="range" min="0" max="1" step="0.05" value="0.3"></label>
+    <label>Glow (bloom) <input id="bl" type="range" min="0" max="2" step="0.05" value="0.55"></label>
+    <label>Car reflections <input id="rf" type="range" min="0" max="6" step="0.1" value="5.5"></label>
+    <label>HD (more points, sharper ground) <input id="hd" type="checkbox"></label>
+    <label>Show ground <input id="sg" type="checkbox" checked></label>
+    <label id="sfl" hidden title="Ground no camera saw (estimated, muted colour)">Show filler (estimated ground) <input id="sfill" type="checkbox" checked></label>
+    <label>Show points <input id="spt" type="checkbox" checked></label>
+    <label>Show path <input id="sp" type="checkbox"></label>
+    <label id="sskyl" hidden>Show moon / sun (real position) <input id="ssky" type="checkbox" checked></label>
+    <label>Show 10 m grid <input id="sgrid" type="checkbox" checked></label>
+    <label>Show car <input id="sc" type="checkbox" checked></label>
+    <label>Car lights (head, brake, blinkers) <input id="sl" type="checkbox" checked></label>
+    <label id="sdashl" hidden>Show dashboard <input id="sdash" type="checkbox" checked></label>
+  </div>
+  <div id="dash" aria-label="Car telemetry">
+  <div class="spd"><span><b id="d-kmh">0</b> <span class="muted">km/h</span></span>
+    <span class="blink" aria-label="Blinkers"><i id="d-bl">◀</i><i id="d-br">▶</i></span></div>
+  <div class="cell"><svg viewBox="-30 -30 60 60" aria-label="Steering wheel"><g id="d-wheel">
+    <circle r="24" fill="none" stroke="#8b939c" stroke-width="5"/><path d="M-24 0H24M0 0V24" stroke="#8b939c" stroke-width="4"/>
+    <circle r="6" fill="#8b939c"/><rect x="-2" y="-29" width="4" height="8" fill="#4cc38a"/></g></svg>
+    <span class="muted" id="d-steer">0°</span></div>
+  <div class="cell"><svg viewBox="-30 -30 60 60" aria-label="Acceleration"><circle r="26" fill="none" stroke="#2f343b"/>
+    <circle r="13" fill="none" stroke="#2f343b"/><path d="M-26 0H26M0 -26V26" stroke="#2f343b"/>
+    <circle id="d-g" r="4.5" fill="#4cc38a"/></svg><span class="muted" id="d-gt">0.0 g</span></div>
+  <div class="cell"><span class="muted">Pedal</span><div class="bar"><div id="d-ped"></div></div><span class="muted" id="d-brk">&nbsp;</span></div>
+  <div class="cell"><svg viewBox="-30 -30 60 60" aria-label="Compass heading"><circle r="26" fill="none" stroke="#2f343b"/>
+    <text y="-15" text-anchor="middle" fill="#8b939c" font-size="10">N</text><g id="d-hd"><path d="M0 -22L5 4H-5Z" fill="#4cc38a"/></g></svg>
+    <span class="muted" id="d-hdt">0°</span></div>
+  <div class="row muted"><span id="d-t">0.0 s</span><span id="d-ap"></span><span id="d-m">0 m</span></div>
+</div>
+<div id="vign"></div>
+<div id="pos"><label><span>Car position</span> <input id="cp" type="range" min="0" max="1000" step="any" value="120" aria-label="Car position"></label></div>
+  <div id="actions">
+    <button id="drive">▶ Drive</button>
+    <button id="spin">⟳ Spin</button>
+    <button id="chase">Chase</button>
+    <button id="top">Top</button>
+    <button id="scopy" title="Copy all settings, car position and camera view">⧉ Copy settings</button>
+    <button id="spaste" title="Paste settings copied earlier">Paste settings</button>
+    <textarea id="spbox" hidden placeholder="Paste settings here, then press Enter" rows="2"
+      style="width:100%;box-sizing:border-box;background:#14171b;color:#e6e8ea;border:1px solid #2f343b;border-radius:8px;font:11px monospace"></textarea>
+    <div id="links"></div>
+  </div>
+  <div id="help" class="muted">Drag / one finger = rotate · right-drag / two fingers = pan · wheel / pinch = zoom.<br>Units are metres.</div>
+  <div id="err"></div>
+</div>
+<div id="credit"></div>
+<div id="video"><button class="close" aria-label="Close video">✕</button><video controls loop playsinline src=""></video></div>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { PLYLoader } from "three/addons/loaders/PLYLoader.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+const $ = id => document.getElementById(id);
+THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d0f12);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 3000);
+camera.up.set(0, 0, 1);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x303030, 1.2));
+const hemi = scene.children[scene.children.length - 1];
+const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(10, -20, 30); scene.add(sun);
+// Night sky: a gradient sphere that is always centred on the camera, so it can
+// never be orbited into or block the view; distance fog fades the far ground.
+const HORIZON = 0x1a2130;
+scene.background = new THREE.Color(HORIZON);
+scene.fog = new THREE.Fog(HORIZON, 150, 700);
+const sky = new THREE.Mesh(new THREE.SphereGeometry(1500, 32, 16), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { top: { value: new THREE.Color(0x03050a) }, horizon: { value: new THREE.Color(HORIZON) } },
+  vertexShader: `varying vec3 vW; void main(){ vW = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader: `uniform vec3 top; uniform vec3 horizon; varying vec3 vW;
+    void main(){ float h = clamp(vW.z, 0.0, 1.0); gl_FragColor = vec4(mix(horizon, top, pow(h, 0.45)), 1.0); }`
+}));
+sky.renderOrder = -10; sky.frustumCulled = false; scene.add(sky);
+const grid = new THREE.GridHelper(600, 60, 0x333a44, 0x1d2228); grid.rotation.x = Math.PI / 2; grid.visible = $("sgrid").checked; scene.add(grid);
+
+let wheels = [], wheelRadius = 0.369;
+let cloud, ground, cloudMat, pathLine, car, pathPts = [], headings = [], cum = [];
+
+function err(m) { $("err").textContent = m; }
+
+// Optional extras shipped with the static site.
+for (const [file, label] of [["animation.mp4", "🎬 Video"], ["print.3mf", "⬇ 3MF"], ["v2/index.html", "v2: splats"], ["v3/index.html", "v3: occupancy"]]) {
+  fetch(file, { method: "HEAD" }).then(r => { if (!r.ok) return;
+    const a = document.createElement("a"); a.href = file; a.textContent = label;
+    if (file.endsWith(".mp4")) a.onclick = e => { e.preventDefault(); const v = $("video");
+      v.querySelector("video").src = file; v.style.display = "flex"; v.querySelector("video").play(); };
+    $("links").appendChild(a); }).catch(() => {});
+}
+// The full-minute site section (docs/minute/) and the crash clip link to each other.
+{ const inMin = /\/minute\//.test(location.pathname), file = inMin ? "../index.html" : "minute/index.html";
+  fetch(file, { method: "HEAD" }).then(r => { if (!r.ok) return; const a = document.createElement("a");
+    a.href = file.replace("index.html", ""); a.textContent = inMin ? "Crash clip (19 s)" : "Full minute";
+    $("links").appendChild(a); }).catch(() => {}); }
+const closeVideo = () => { $("video").style.display = "none"; $("video").querySelector("video").pause(); };
+$("video").onclick = e => { if (e.target.id === "video") closeVideo(); };
+$("video").querySelector(".close").onclick = closeVideo;
+$("gear").onclick = () => { $("panel").classList.toggle("open"); $("gear").classList.toggle("on"); };
+
+const meta = await (await fetch("path.json")).json();
+// Car telemetry (decrypted TeslaCam originals only; no GPS position is published).
+let tele = null;
+document.body.append($("dash"), $("vign"));   // out of the panel (its backdrop-filter would contain a fixed child)
+try { const r = await fetch("telemetry.json"); if (r.ok) tele = await r.json(); } catch {}
+if (tele) { $("sdashl").hidden = false; $("dash").classList.add("on"); }
+$("sdash").onchange = () => $("dash").classList.toggle("on", $("sdash").checked && !!tele);
+function teleAt(f) {
+  const R = tele.rows; let lo = 0, hi = R.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; (R[m][0] <= f ? lo = m : hi = m); }
+  const a = R[lo], b = R[hi], w = b[0] > a[0] ? Math.min(Math.max((f - a[0]) / (b[0] - a[0]), 0), 1) : 0;
+  return a.map((v, i) => (i >= 5 && i <= 8) ? (w < 0.5 ? v : b[i]) : v + (b[i] - v) * w);
+}
+function updateDash() {
+  if (!tele || !$("dash").classList.contains("on")) return;
+  const [f, t, kmh, ped, st, brk, bl, br, ap, ax, ay, hd] = teleAt($("cp").value / 1000);
+  $("d-kmh").textContent = Math.round(kmh);
+  $("d-bl").classList.toggle("on", !!bl && Math.floor(performance.now() / 400) % 2 === 0);
+  $("d-br").classList.toggle("on", !!br && Math.floor(performance.now() / 400) % 2 === 0);
+  $("d-wheel").setAttribute("transform", `rotate(${(-st * 4).toFixed(1)})`);   // wheel angle shown x4 for readability
+  $("d-steer").textContent = `${st > 0 ? "L " : st < 0 ? "R " : ""}${Math.abs(st).toFixed(0)}°`;
+  const g = 9.81, k = 13 / 0.3;   // inner ring = 0.3 g
+  $("d-g").setAttribute("cx", Math.max(-26, Math.min(26, -ay / g * k)).toFixed(1));   // left turn -> dot right
+  $("d-g").setAttribute("cy", Math.max(-26, Math.min(26, -ax / g * k)).toFixed(1));
+  $("d-gt").textContent = `${(Math.hypot(ax, ay) / g).toFixed(2)} g`;
+  $("d-ped").style.width = `${Math.min(100, ped).toFixed(0)}%`;
+  $("d-brk").textContent = brk ? "BRAKE" : `${ped.toFixed(0)}%`;
+  $("d-hd").setAttribute("transform", `rotate(${hd.toFixed(1)})`);
+  $("d-hdt").textContent = `${hd.toFixed(0)}°`;
+  $("d-t").textContent = `${t.toFixed(1)} s`;
+  $("d-ap").textContent = ap ? "Autopilot" : "";
+  $("d-m").textContent = `${Math.round(f * tele.length_m)} m`;
+}
+pathPts = meta.positions.map(p => new THREE.Vector3(p[0], p[1], p[2]));
+headings = meta.headings;
+cum = [0]; for (let i = 1; i < pathPts.length; i++) cum.push(cum[i - 1] + pathPts[i].distanceTo(pathPts[i - 1]));
+
+// Two levels of detail: phones start light (fewer points, 4K ground texture),
+// desktops start in HD; the HD switch in the settings flips between them.
+const isPhone = matchMedia("(max-width: 720px), (pointer: coarse)").matches;
+let hd = !isPhone;
+function loadCloud() {
+  const file = hd ? "cloud.ply" : "cloud_lite.ply";
+  $("stats").textContent = "Loading " + (hd ? "HD" : "light") + " point cloud…";
+  new PLYLoader().load(file, geo => {
+    if (!cloudMat) cloudMat = new THREE.ShaderMaterial({
+      uniforms: { size: { value: +$("ps").value }, gain: { value: +$("br").value }, scale: { value: innerHeight / 2 } },
+      vertexShader: `uniform float size; uniform float scale; varying vec3 vC;
+        void main(){ vC = color; vec4 mv = modelViewMatrix * vec4(position,1.0);
+        gl_PointSize = clamp(size * scale / -mv.z, 1.0, 64.0); gl_Position = projectionMatrix * mv; }`,
+      fragmentShader: `uniform float gain; varying vec3 vC;
+        void main(){ vec2 d = gl_PointCoord - 0.5; if (dot(d,d) > 0.25) discard;
+        gl_FragColor = vec4(min(vC * gain, 1.0), 1.0); }`,
+      vertexColors: true });
+    if (cloud) { scene.remove(cloud); cloud.geometry.dispose(); }
+    cloud = new THREE.Points(geo, cloudMat); cloud.visible = $("spt").checked; scene.add(cloud);
+    $("stats").textContent = `${geo.attributes.position.count.toLocaleString()} points${hd ? " · HD" : ""} · path ${cum[cum.length - 1].toFixed(0)} m`;
+  }, undefined, e => err(file + ": " + e));
+}
+function loadGround() {
+  const file = hd ? "ground.glb" : "ground_lite.glb";
+  new GLTFLoader().load(file, g => {
+    if (ground) { scene.remove(ground); ground.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.map?.dispose(); o.material.dispose(); } }); }
+    ground = g.scene;   // authored in this scene's frame (z up, metres): no rotation
+    ground.traverse(o => { if (o.isMesh) { const m = o.material;
+      o.material = new THREE.MeshBasicMaterial({ map: m.map, side: THREE.DoubleSide, transparent: true, opacity: 0.9 });
+      if (o.material.map) { o.material.map.colorSpace = THREE.SRGBColorSpace;
+        o.material.map.anisotropy = renderer.capabilities.getMaxAnisotropy(); } } });
+    ground.visible = $("sg").checked;
+    scene.add(ground);
+    lowerOuter();
+    applyGroundBrightness();
+    // Filler mask (white = seen by a camera, black = estimated); optional.
+    new THREE.TextureLoader().load(file.replace(".glb", "_filler.png"), t => {
+      t.flipY = false;   // same orientation as the glTF texture
+      fillerMap = t; $("sfl").hidden = false; applyFiller();
+    }, undefined, () => { fillerMap = null; $("sfl").hidden = true; });
+  }, undefined, () => { if (hd) err("HD ground too large for this device; switch HD off."); });
+}
+let fillerMap = null, outer = null;
+function lowerOuter() {
+  if (!ground || !outer) return;
+  const zg = new THREE.Box3().setFromObject(ground).min.z - 0.3;
+  if (zg < outer.position.z) { outer.position.z = zg; grid.position.z = zg + 0.02; }
+}
+function applyFiller() {
+  if (!ground) return;
+  const hide = fillerMap && !$("sfill").checked;
+  ground.traverse(o => { if (o.isMesh) {
+    o.material.alphaMap = hide ? fillerMap : null;
+    o.material.alphaTest = hide ? 0.5 : 0;
+    o.material.needsUpdate = true; } });
+}
+$("hd").checked = hd;
+$("hd").onchange = () => { hd = $("hd").checked; loadCloud(); loadGround(); };
+loadCloud(); loadGround();
+
+// Endless dark ground under everything, slightly below the lowest road point
+// (lowered under the ground mesh once it loads, so ditches are not covered).
+if (pathPts.length) {
+  const zmin = Math.min(...pathPts.map(p => p.z)) - 1.3 - 0.6;
+  outer = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), new THREE.MeshBasicMaterial({ color: 0x1a1b1e }));
+  outer.position.z = zmin; scene.add(outer);
+  grid.position.z = zmin + 0.02;
+}
+
+if (pathPts.length) {
+  const g = new THREE.BufferGeometry().setFromPoints(pathPts.map(p => p.clone().setZ(p.z - 1.25)));
+  pathLine = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0x4ea1ff }));
+  pathLine.visible = $("sp").checked;
+  scene.add(pathLine);
+  const c = pathPts[Math.floor(pathPts.length / 2)];
+  controls.target.copy(c); camera.position.set(c.x - 40, c.y - 60, c.z + 45);
+}
+
+var carExpected = true;
+try {
+  const carInfo = await (await fetch("car.json")).json();
+  $("credit").textContent = carInfo.credit || "";
+  new GLTFLoader().load("car.glb", gltf => {
+    const m = gltf.scene;
+    const box = new THREE.Box3().setFromObject(m), size = box.getSize(new THREE.Vector3()), ctr = box.getCenter(new THREE.Vector3());
+    // glTF is Y-up; with Z-up world rotate +90 deg about X. Then long axis -> X.
+    const inner = new THREE.Group(); inner.add(m);
+    m.position.sub(new THREE.Vector3(ctr.x, box.min.y, ctr.z));
+    inner.rotation.x = Math.PI / 2;
+    const holder = new THREE.Group(); holder.add(inner);
+    const longZ = size.z > size.x;   // glTF z = depth
+    holder.rotation.z = (longZ ? -Math.PI / 2 : 0) + THREE.MathUtils.degToRad(carInfo.yaw_deg || 0);
+    car = new THREE.Group(); car.add(holder); scene.add(car);
+    carLights = makeCarLights(m, holder);
+    // Wheel pivots from the rigged export (Blender axle = local Y -> glTF -Z).
+    m.traverse(o => { if (/^wheel_\d/.test(o.name)) wheels.push(o); });
+    window.viewerDebug = { wheels: () => wheels.map(w => +w.rotation.z.toFixed(3)), scene, THREE };
+    carFinish(m); applyReflections();
+    placeCar();
+    $("chase").click();   // start close behind the car
+    applyPreset();
+  });
+} catch { carExpected = false; applyPreset(); }   // no car model
+
+function placeCar() {
+  if (!car || !pathPts.length) return;
+  const s = $("cp").value / 1000 * cum[cum.length - 1];
+  let i = cum.findIndex(c => c >= s); if (i <= 0) i = 1;
+  const w = (s - cum[i - 1]) / Math.max(cum[i] - cum[i - 1], 1e-6);
+  const p = pathPts[i - 1].clone().lerp(pathPts[i], w);
+  const h = headings[i - 1] * (1 - w) + headings[i] * w;
+  car.position.set(p.x - 1.85 * Math.cos(h), p.y - 1.85 * Math.sin(h), p.z - 1.3);
+  car.rotation.z = h;
+  car.visible = $("sc").checked;
+  for (const w of wheels) w.rotation.z = -s / wheelRadius;   // roll with distance travelled
+  updateDash();
+  updateEnv();
+  updateCarLights();
+}
+let driving = false;
+controls.autoRotateSpeed = 1.2;
+// Keep the orbit centred on the car, moving the camera with it (same angle/distance).
+function followCar() {
+  if (!car) return;
+  const t = car.position.clone().add(new THREE.Vector3(0, 0, 0.8));
+  camera.position.add(t.clone().sub(controls.target));
+  controls.target.copy(t);
+}
+$("spin").onclick = () => {
+  controls.autoRotate = !controls.autoRotate; $("spin").classList.toggle("on", controls.autoRotate);
+  if (controls.autoRotate && car) {
+    const d = camera.position.distanceTo(controls.target);
+    if (d > 30 || camera.position.distanceTo(car.position) > 30) {   // far away: jump to a close orbit
+      const h = car.rotation.z, p = car.position;
+      controls.target.set(p.x, p.y, p.z + 0.8);
+      camera.position.set(p.x - 8 * Math.cos(h + 0.6), p.y - 8 * Math.sin(h + 0.6), p.z + 3);
+    } else followCar();
+  }
+};
+$("drive").onclick = () => { driving = !driving; $("drive").classList.toggle("on", driving); };
+// Car lights from telemetry: headlights (night: always on), tail / brake, blinkers.
+var carLights = null;
+function glowTexture(stops) {
+  const c = document.createElement("canvas"); c.width = c.height = 64;
+  const g = c.getContext("2d"), r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  for (const [o, col] of stops) r.addColorStop(o, col);
+  g.fillStyle = r; g.fillRect(0, 0, 64, 64);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function makeCarLights(model, holder) {
+  holder.updateWorldMatrix(true, true);
+  const box = new THREE.Box3().setFromObject(holder);   // car frame (car is at the origin, unrotated, here)
+  let rearX = 0, nRear = 0;
+  model.traverse(o => { if (o.isMesh && /back_red_light/i.test(o.material?.name || "")) {
+    const b = new THREE.Box3().setFromObject(o); rearX += (b.min.x + b.max.x) / 2; nRear++; } });
+  const fwd = nRear && rearX / nRear > (box.min.x + box.max.x) / 2 ? -1 : 1;   // +X is the front unless the tail lights say otherwise
+  // Anchor the glows on the lamp meshes themselves (the overall box includes the mirrors).
+  const midX0 = (box.min.x + box.max.x) / 2, Bf = new THREE.Box3(), Br = new THREE.Box3();
+  model.traverse(o => { if (!o.isMesh || !/front_white_light|headlight|back_red_light/i.test(o.material?.name || "")) return;
+    const b = new THREE.Box3().setFromObject(o); ((b.min.x + b.max.x) / 2 - midX0) * fwd > 0 ? Bf.union(b) : Br.union(b); });
+  if (Bf.isEmpty()) Bf.set(new THREE.Vector3(fwd > 0 ? box.max.x - 0.3 : box.min.x, box.min.y + 0.3, box.min.z + 0.6),
+                          new THREE.Vector3(fwd > 0 ? box.max.x : box.min.x + 0.3, box.max.y - 0.3, box.min.z + 0.8));
+  if (Br.isEmpty()) Br.set(new THREE.Vector3(fwd > 0 ? box.min.x : box.max.x - 0.3, box.min.y + 0.3, box.min.z + 0.9),
+                          new THREE.Vector3(fwd > 0 ? box.min.x + 0.3 : box.max.x, box.max.y - 0.3, box.min.z + 1.0));
+  const front = fwd > 0 ? Bf.max.x : Bf.min.x, back = fwd > 0 ? Br.min.x : Br.max.x, z0 = box.min.z;
+  const ends = (B, inward) => [B.max.y - inward * (B.max.y - B.min.y), B.min.y + inward * (B.max.y - B.min.y)];
+  const [hL, hR] = ends(Bf, 0.1), [tL, tR] = ends(Br, 0.06), [bfL, bfR] = ends(Bf, 0.03), [brL, brR] = ends(Br, 0.02);
+  const zF = (Bf.min.z + Bf.max.z) / 2, zR = Br.max.z - 0.25 * (Br.max.z - Br.min.z), xF = front - 0.2 * fwd, xR = back + 0.2 * fwd;
+  const glow = glowTexture([[0, "rgba(255,255,255,1)"], [0.25, "rgba(255,255,255,0.6)"], [1, "rgba(255,255,255,0)"]]);
+  const sprite = (x, y, z, color, size) => { const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color,
+      blending: THREE.AdditiveBlending, depthWrite: false, fog: false, transparent: true }));
+    sp.position.set(x, y, z); sp.scale.setScalar(size); car.add(sp); return sp; };
+  const L = {
+    head: [sprite(xF, hL, zF, 0xfff4e0, 0.45), sprite(xF, hR, zF, 0xfff4e0, 0.45)],
+    tail: [sprite(xR, tL, zR, 0xff1a1a, 0.3), sprite(xR, tR, zR, 0xff1a1a, 0.3)],
+    blinkL: [sprite(xF, bfL, zF, 0xffa020, 0.35), sprite(xR, brL, zR, 0xffa020, 0.35)],
+    blinkR: [sprite(xF, bfR, zF, 0xffa020, 0.35), sprite(xR, brR, zR, 0xffa020, 0.35)],
+  };
+  // Headlight beam on the road: an additive fan in front of the car.
+  const c = document.createElement("canvas"); c.width = 256; c.height = 128;
+  const g = c.getContext("2d");
+  // One soft fan: narrow at the bumper, wide and faint 25 m ahead.
+  g.filter = "blur(10px)";
+  const lg = g.createLinearGradient(0, 0, 256, 0);
+  lg.addColorStop(0, "rgba(255,244,224,0.32)"); lg.addColorStop(0.35, "rgba(255,244,224,0.2)"); lg.addColorStop(1, "rgba(255,244,224,0)");
+  g.fillStyle = lg; g.beginPath();
+  g.moveTo(26, 52); g.lineTo(236, 16); g.lineTo(236, 112); g.lineTo(26, 76); g.closePath(); g.fill();
+  const beamTex = new THREE.CanvasTexture(c); beamTex.colorSpace = THREE.SRGBColorSpace;
+  const beam = new THREE.Mesh(new THREE.PlaneGeometry(26, 13), new THREE.MeshBasicMaterial({ map: beamTex,
+    blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, fog: false }));
+  beam.position.set(front + fwd * 13, (Bf.min.y + Bf.max.y) / 2, z0 + 0.06);
+  if (fwd < 0) beam.rotation.z = Math.PI;
+  car.add(beam); L.beam = beam;
+  // Lamp materials glow too.
+  L.mats = { head: [], tail: [] };
+  // Lamp meshes share materials front and back: give each mesh its own copy,
+  // coloured by where it sits (front half = headlight, rear half = tail light).
+  const midX = (box.min.x + box.max.x) / 2;
+  model.traverse(o => { const mt = o.isMesh && o.material; if (!mt || !mt.emissive) return;
+    if (!/front_white_light|headlight|back_red_light/i.test(mt.name || "")) return;
+    const b = new THREE.Box3().setFromObject(o), cx = (b.min.x + b.max.x) / 2;
+    o.material = mt.clone();
+    ((cx - midX) * fwd > 0 ? L.mats.head : L.mats.tail).push(o.material); });
+  // Any other glowing part at the back (reverse / fog lamp): off, we never reverse.
+  model.traverse(o => { const mt = o.isMesh && o.material; if (!mt || !mt.emissive) return;
+    if (/front_white_light|headlight|back_red_light/i.test(mt.name || "") || mt.emissive.getHex() === 0) return;
+    const b = new THREE.Box3().setFromObject(o);
+    if (((b.min.x + b.max.x) / 2 - midX) * fwd < 0) { o.material = mt.clone(); o.material.emissive.setHex(0); o.material.emissiveMap = null; } });
+  return L;
+}
+function updateCarLights() {
+  if (!carLights) return;
+  const on = $("sl").checked && $("sc").checked;
+  const row = tele ? teleAt($("cp").value / 1000) : null;
+  const brake = !!(row && row[5]), bl = !!(row && row[6]), br = !!(row && row[7]);
+  const blink = Math.floor(performance.now() / 333) % 2 === 0;   // ~1.5 Hz
+  const L = carLights;
+  L.head.forEach(s => s.visible = on); L.beam.visible = on;
+  L.tail.forEach(s => { s.visible = on; s.scale.setScalar(brake ? 0.6 : 0.3); s.material.opacity = brake ? 1 : 0.6; });
+  L.blinkL.forEach(s => s.visible = on && bl && blink);
+  L.blinkR.forEach(s => s.visible = on && br && blink);
+  L.mats.head.forEach(mt => { mt.emissive.setHex(0xfff4e0); mt.emissiveIntensity = on ? 2.5 : 0; });
+  L.mats.tail.forEach(mt => { mt.emissive.setHex(0xff1010); mt.emissiveIntensity = on ? (brake ? 4 : 1.2) : 0; });
+}
+// Keyboard: Space = Drive (play / pause), Left / Right = one telemetry frame back / forward.
+addEventListener("keydown", e => {
+  if (e.target.tagName === "TEXTAREA" || (e.target.tagName === "INPUT" && e.target.type === "text")) return;
+  if (e.code === "Space") { e.preventDefault(); if (document.activeElement?.tagName === "BUTTON") document.activeElement.blur(); $("drive").click(); return; }
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  e.preventDefault();
+  if (driving) $("drive").click();   // stepping pauses playback
+  const f = +$("cp").value / 1000, dir = e.key === "ArrowRight" ? 1 : -1;
+  let nf;
+  if (tele) {
+    const R = tele.rows;
+    if (dir > 0) { const r = R.find(r => r[0] > f + 1e-6); nf = r ? r[0] : f; }
+    else { let r = null; for (const x of R) { if (x[0] < f - 1e-6) r = x; else break; } nf = r ? r[0] : f; }
+  } else nf = Math.min(1, Math.max(0, f + dir * 0.002));
+  $("cp").value = nf * 1000; placeCar(); followCar();
+});
+// Settings: every slider / checkbox, car position, camera view, Drive / Spin.
+const r2 = a => a.map(x => +x.toFixed(2));
+function getSettings() {
+  const inputs = {};
+  document.querySelectorAll("input[id]").forEach(e => {
+    if (e.type === "checkbox") inputs[e.id] = e.checked; else if (e.type === "range") inputs[e.id] = +e.value; });
+  return { v: 1, inputs, camera: r2(camera.position.toArray()), target: r2(controls.target.toArray()),
+           drive: driving, spin: controls.autoRotate };
+}
+function applySettings(o) {
+  if (!o || !o.inputs) return false;
+  for (const [id, val] of Object.entries(o.inputs)) {
+    const e = $(id); if (!e) continue;
+    if (e.type === "checkbox") { if (e.checked !== !!val) { e.checked = !!val; e.dispatchEvent(new Event("change")); } }
+    else { e.value = val; e.dispatchEvent(new Event("input")); }
+  }
+  if (o.camera && o.target) { camera.position.fromArray(o.camera); controls.target.fromArray(o.target); controls.update(); }
+  if (!!o.drive !== driving) $("drive").click();
+  if (!!o.spin !== controls.autoRotate) { controls.autoRotate = !!o.spin; $("spin").classList.toggle("on", controls.autoRotate); }
+  return true;
+}
+function flash(btn, text) { const t = btn.textContent; btn.textContent = text; setTimeout(() => btn.textContent = t, 1400); }
+$("scopy").onclick = async () => {
+  const txt = JSON.stringify(getSettings());
+  try { await navigator.clipboard.writeText(txt); flash($("scopy"), "✓ Copied"); }
+  catch { $("spbox").hidden = false; $("spbox").value = txt; $("spbox").select(); flash($("scopy"), "Copy the text below"); }
+};
+function pasteText(txt) {
+  try { if (applySettings(JSON.parse(txt))) { $("spbox").hidden = true; flash($("spaste"), "✓ Applied"); return; } } catch {}
+  flash($("spaste"), "Not valid settings");
+}
+$("spaste").onclick = async () => {
+  try { const txt = await navigator.clipboard.readText(); if (txt.trim().startsWith("{")) return pasteText(txt); } catch {}
+  $("spbox").hidden = false; $("spbox").value = ""; $("spbox").focus();
+};
+$("spbox").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); pasteText($("spbox").value); } });
+// Site defaults: preset.json (same format as Copy settings), applied once the car is placed.
+var presetSettings = null, presetApplied = false;
+fetch("preset.json").then(r => r.ok ? r.json() : null).then(p => { presetSettings = p; applyPreset(); }).catch(() => {});
+function applyPreset() {
+  if (presetApplied || !presetSettings || (!car && carExpected)) return;
+  presetApplied = true;
+  const p = JSON.parse(JSON.stringify(presetSettings));
+  if (isPhone && p.inputs) { delete p.inputs.hd; delete p.inputs.bl; }   // phones keep light assets, no bloom
+  applySettings(p);
+}
+$("cp").oninput = () => { placeCar(); followCar(); }; $("sc").onchange = placeCar;
+$("ps").oninput = () => cloudMat && (cloudMat.uniforms.size.value = +$("ps").value);
+function applyGroundBrightness() {
+  ground?.traverse(o => o.isMesh && o.material.color.setScalar(+$("gb").value));
+}
+$("gb").oninput = applyGroundBrightness;
+function applyVignette() {
+  const v = +$("vg").value;
+  $("vign").style.background = v > 0
+    ? `radial-gradient(ellipse at center, transparent ${Math.round(70 - 40 * v)}%, rgba(0,0,0,${(0.35 + 0.6 * v).toFixed(2)}) 100%)`
+    : "none";
+}
+$("vg").oninput = applyVignette; applyVignette();
+$("br").oninput = () => cloudMat && (cloudMat.uniforms.gain.value = +$("br").value);
+// Real Moon / Sun for the clip's place and time (sky.json: scene yaw + elevation;
+// computed offline from GPS + clock, published without location or time).
+function moonTexture(illum, waxing) {
+  const n = 128, c = document.createElement("canvas"); c.width = c.height = n;
+  const g = c.getContext("2d"), img = g.createImageData(n, n);
+  const ci = 2 * illum - 1, si = Math.sqrt(Math.max(0, 1 - ci * ci)) * (waxing ? 1 : -1);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const u = (x + 0.5) / n * 2 - 1, v = (y + 0.5) / n * 2 - 1, r2 = u * u + v * v, k = 4 * (y * n + x);
+    const rr = 0.42;   // disc radius (rest is halo)
+    const du = u / rr, dv = v / rr, d2 = du * du + dv * dv;
+    if (d2 <= 1) { const z = Math.sqrt(1 - d2);
+      const lit = Math.max(0, du * si + z * ci), b = 30 + 225 * Math.min(1, lit * 1.4);
+      let tex = 1;   // a few soft darker "maria"
+      for (const [mx, my, mr] of [[-0.3, -0.25, 0.3], [0.15, -0.35, 0.22], [0.25, 0.1, 0.25], [-0.1, 0.35, 0.2]])
+        tex -= 0.16 * Math.exp(-((du - mx) ** 2 + (dv - my) ** 2) / (mr * mr));
+      img.data[k] = b * tex; img.data[k + 1] = b * tex; img.data[k + 2] = (b + 10) * tex; img.data[k + 3] = 255; }
+    else { const h = Math.max(0, 1 - (Math.sqrt(r2) - rr) / (1 - rr)); img.data[k] = 200; img.data[k + 1] = 210;
+      img.data[k + 2] = 235; img.data[k + 3] = 90 * h * h * illum; } }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+let skyBody = null;
+fetch("sky.json").then(r => r.ok ? r.json() : null).then(sk => {
+  if (!sk) return;
+  const up = sk.sun.elev_deg > -0.8;   // sun above the horizon: daylight
+  const b = up ? sk.sun : sk.moon;
+  const e = THREE.MathUtils.degToRad(b.elev_deg), dir = new THREE.Vector3(
+    Math.cos(e) * Math.cos(b.angle), Math.cos(e) * Math.sin(b.angle), Math.sin(e));
+  sun.position.copy(dir).multiplyScalar(100);
+  sun.color.setHex(up ? 0xfff2dd : 0xb8c8ff);
+  sun.intensity = up ? 2.5 : 0.6 + 1.4 * sk.moon.illum;
+  if (hemi?.isHemisphereLight) hemi.intensity = up ? 1.0 : 0.35;
+  const mat = new THREE.SpriteMaterial({ map: up ? null : moonTexture(sk.moon.illum, sk.moon.waxing),
+    color: up ? 0xfff6d0 : 0xffffff, fog: false, depthWrite: false });
+  skyBody = new THREE.Sprite(mat);
+  skyBody.scale.setScalar(up ? 60 : 75);   // about 4x the real size, so it reads on a phone
+  skyBody.position.copy(dir).multiplyScalar(1000);
+  sky.add(skyBody);
+  $("sskyl").hidden = false;
+  $("ssky").onchange = () => { skyBody.visible = $("ssky").checked; };
+}).catch(() => {});
+$("sp").onchange = () => pathLine && (pathLine.visible = $("sp").checked);
+$("sg").onchange = () => ground && (ground.visible = $("sg").checked);
+$("sfill").onchange = applyFiller;
+$("sgrid").onchange = () => { grid.visible = $("sgrid").checked; };
+$("spt").onchange = () => cloud && (cloud.visible = $("spt").checked);
+// Top view: frame the whole path, whatever the screen shape.
+$("top").onclick = () => {
+  if (!pathPts.length) return;
+  const box = new THREE.Box3().setFromPoints(pathPts), c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3());
+  const visibleBar = innerWidth <= 720 ? $("panel").offsetHeight : 0;
+  const aspect = innerWidth / Math.max(innerHeight - visibleBar, 1), t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const h = Math.max((s.y + 40) / 2 / t, (s.x + 40) / 2 / t / aspect);
+  controls.target.copy(c);
+  camera.position.set(c.x, c.y - 0.01 * h, c.z + h);
+};
+$("chase").onclick = () => { if (!car) return; const h = car.rotation.z, p = car.position;
+  controls.target.set(p.x, p.y, p.z + 0.8);
+  camera.position.set(p.x - 9 * Math.cos(h), p.y - 9 * Math.sin(h), p.z + 3.5); };
+addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); cloudMat && (cloudMat.uniforms.scale.value = innerHeight / 2);
+  composer?.setSize(innerWidth, innerHeight); bloom?.resolution.set(innerWidth, innerHeight); });
+// Glow: bloom post-process, built on first use (skipped entirely at 0).
+var composer = null, bloom = null;
+function applyBloom() {
+  const v = +$("bl").value;
+  if (v > 0 && !composer) {
+    composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), v, 0.6, 0.35);
+    composer.addPass(bloom); composer.addPass(new OutputPass());
+  }
+  if (bloom) bloom.strength = v;
+}
+if (isPhone) $("bl").value = 0;   // phones: no post-process by default
+$("bl").oninput = applyBloom; applyBloom();
+// Car reflections: equirect maps from the real cameras along the path
+// (env/index.json: [fraction, file, heading]; vehicle frame, centre = forward).
+var envList = [], envCur = -1;
+const envTex = {}, pmrem = new THREE.PMREMGenerator(renderer);
+fetch("env/index.json").then(r => r.ok ? r.json() : []).then(l => { envList = l; updateEnv(); }).catch(() => {});
+function updateEnv() {
+  if (!envList || !envList.length) return;
+  const f = $("cp").value / 1000;
+  let i = 0; while (i + 1 < envList.length && envList[i + 1][0] <= f) i++;
+  if (envList[i + 1] && f - envList[i][0] > envList[i + 1][0] - f) i++;
+  if (i === envCur) return;
+  envCur = i;
+  const [, file, h] = envList[i];
+  const use = t => { if (envCur !== i) return;
+    scene.environment = t;
+    // world (z up) -> map frame (y up, forward = +x, left = -z), undoing the heading
+    scene.environmentRotation.set(-Math.PI / 2, 0, -h, "XYZ"); };
+  if (envTex[file]) return use(envTex[file]);
+  new THREE.TextureLoader().load("env/" + file, t => {
+    t.mapping = THREE.EquirectangularReflectionMapping; t.colorSpace = THREE.SRGBColorSpace;
+    envTex[file] = pmrem.fromEquirectangular(t).texture; t.dispose(); use(envTex[file]);
+  });
+}
+function applyReflections() {
+  car?.traverse(o => { if (o.isMesh && o.material && "envMapIntensity" in o.material) o.material.envMapIntensity = +$("rf").value; });
+}
+// The car export lost its finishes (everything matte): clear-coated paint,
+// smooth glass / gloss black, polished chrome, so the street shows in them.
+function carFinish(root) {
+  root.traverse(o => { const m = o.isMesh && o.material; if (!m || !m.isMeshStandardMaterial) return;
+    const n = (m.name || "").toLowerCase();
+    // glTF "BLEND" parts load without depth writes, so the headlight glows showed
+    // through the body from behind: solid parts are opaque again.
+    if (m.transparent && m.opacity >= 0.99 && !/glass|window|light|lamp/.test(n)) { m.transparent = false; m.depthWrite = true; m.needsUpdate = true; }
+    if (n === "material_2125765635") { m.metalness = 1; m.roughness = 0.05; m.color.setHex(0xb4b8be);
+      if (m.isMeshPhysicalMaterial) { m.clearcoat = 1; m.clearcoatRoughness = 0.03; } }
+    else if (/glass|mirror|black_reflection|black_base/.test(n)) { m.roughness = 0.02; m.metalness = 0.6; }
+    else if (/chrome|iron/.test(n)) { m.metalness = 1; m.roughness = 0.12; } });
+}
+$("rf").oninput = applyReflections;
+let lastT = performance.now();
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min((now - lastT) / 1000, 0.1); lastT = now;
+  if (driving) {
+    // With telemetry, drive at the recorded speed (real time); otherwise a steady pace.
+    const step = tele ? teleAt($("cp").value / 1000)[2] / 3.6 * dt / tele.length_m * 1000 : 1.2;
+    $("cp").value = (+$("cp").value + Math.max(step, 0.05)) % 1000; placeCar(); followCar();
+  } else if (tele) updateDash();
+  updateCarLights();
+  sky.position.copy(camera.position);
+  const dz = camera.position.distanceTo(controls.target);   // fog relative to zoom
+  scene.fog.near = 150 + dz; scene.fog.far = 700 + 1.5 * dz;
+  controls.update(); if (composer && +$("bl").value > 0) composer.render(); else renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>

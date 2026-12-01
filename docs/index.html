@@ -192,6 +192,11 @@ for (const [file, label] of [["animation.mp4", "🎬 Video"], ["print.3mf", "⬇
       v.querySelector("video").src = file; v.style.display = "flex"; v.querySelector("video").play(); };
     $("links").appendChild(a); }).catch(() => {});
 }
+// The full-minute site section (docs/minute/) and the crash clip link to each other.
+{ const inMin = /\/minute\//.test(location.pathname), file = inMin ? "../index.html" : "minute/index.html";
+  fetch(file, { method: "HEAD" }).then(r => { if (!r.ok) return; const a = document.createElement("a");
+    a.href = file.replace("index.html", ""); a.textContent = inMin ? "Crash clip (19 s)" : "Full minute";
+    $("links").appendChild(a); }).catch(() => {}); }
 const closeVideo = () => { $("video").style.display = "none"; $("video").querySelector("video").pause(); };
 $("video").onclick = e => { if (e.target.id === "video") closeVideo(); };
 $("video").querySelector(".close").onclick = closeVideo;

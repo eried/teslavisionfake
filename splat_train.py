@@ -159,19 +159,42 @@ def read_dmap(path: Path, header_only: bool = False):
     return name, D, conf
 
 
-def mvs_depth_targets(chunk: Path, views, ds: int, scale: float, min_conf: float = 0.35):
-    """Merge OpenMVS per-view depth (where confident) into each view's coarse depth target."""
+def read_colmap_depth(path: Path) -> np.ndarray:
+    """COLMAP depth map (stereo/depth_maps/*.bin): 'w&h&c&' header, column-major float32."""
+    with path.open("rb") as fh:
+        head = b""
+        while head.count(b"&") < 3:
+            head += fh.read(1)
+        w, h, c = (int(x) for x in head.decode().split("&")[:3])
+        D = np.fromfile(fh, np.float32, w * h * c).reshape((w, h, c), order="F")
+    return np.ascontiguousarray(np.transpose(D, (1, 0, 2))[:, :, 0])
+
+
+def mvs_depth_index(chunk: Path) -> dict:
+    """{view name: loader() -> (depth in scene units, confidence or None)} from OpenMVS
+    .dmap files, else COLMAP geometric depth maps (mesh.dense_backend: colmap)."""
     dense = chunk / "04_dense"
     index = {}
     for fn in sorted(dense.glob("depth*.dmap")):
         name, _, _ = read_dmap(fn, header_only=True)
-        index[name.split("images/", 1)[-1]] = fn
+        index[name.split("images/", 1)[-1]] = (lambda f=fn: read_dmap(f)[1:])
+    if not index:
+        root = dense / "undistorted" / "stereo" / "depth_maps"
+        for fn in sorted(root.glob("*/*.geometric.bin")):
+            name = fn.relative_to(root).as_posix()[: -len(".geometric.bin")]
+            index[name] = (lambda f=fn: (read_colmap_depth(f), None))
+    return index
+
+
+def mvs_depth_targets(chunk: Path, views, ds: int, scale: float, min_conf: float = 0.35):
+    """Merge OpenMVS / COLMAP per-view depth (where confident) into each view's coarse depth target."""
+    index = mvs_depth_index(chunk)
     used = 0
     for v in views:
-        fn = index.get(v["name"])
-        if fn is None:
+        load = index.get(v["name"])
+        if load is None:
             continue
-        _, D, conf = read_dmap(fn)
+        D, conf = load()
         h, w = v["h"] // ds, v["w"] // ds
         Dm = cv2.resize(D, (w, h), interpolation=cv2.INTER_NEAREST) * scale
         ok = Dm > 0.3

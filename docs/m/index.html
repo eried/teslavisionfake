@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drives · Occupancy</title><link rel="icon" href="data:,">
+<style>
+:root { --bg:#0d0f12; --fg:#e6e8ea; --mut:#8b939c; --line:#2f343b; --acc:#3e8bff; }
+body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; }
+main { max-width:860px; margin:0 auto; padding:32px 16px; }
+h1 { font-size:22px; margin:0 0 6px; } p { color:var(--mut); margin:0 0 20px; }
+table { width:100%; border-collapse:collapse; } th, td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--line); }
+th { color:var(--mut); font-weight:500; font-size:13px; } td.n { font-variant-numeric:tabular-nums; }
+a { color:var(--acc); text-decoration:none; } a:hover { text-decoration:underline; }
+</style></head><body><main>
+<h1>Drives: Tesla-display-style occupancy</h1>
+<p>Each TeslaCam minute reconstructed without photogrammetry: poses from the car's own speed and heading,
+metric depth (Depth Anything V2) and semantics (Mask2Former) per frame, fused into 20 cm voxels.
+No location is published. <a href="../v3/">Reference drive (COLMAP poses)</a> · <a href="../">Home</a></p>
+<table><thead><tr><th>Drive</th><th>Length</th><th>Duration</th><th>Top speed</th><th>Voxels</th></tr></thead>
+<tbody>
+<tr><td><a href="e1_m11/">e1_m11</a></td><td class="n">833 m</td><td class="n">45 s</td><td class="n">83 km/h</td><td class="n">0.46 M</td></tr>
+</tbody></table></main></body></html>

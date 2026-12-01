@@ -91,7 +91,9 @@ def load_meta(chunk: Path, cams_keep: list):
 
 
 def read_view(chunk: Path, v, width=INF_W):
-    img = cv2.imread(str(chunk / "04_dense" / "undistorted" / "images" / v["name"]))
+    # views may carry their own pinhole image ("src", e.g. occ_minute.py); default: the chunk's undistorted set
+    src = v["src"] if "src" in v else chunk / "04_dense" / "undistorted" / "images" / v["name"]
+    img = cv2.imread(str(src))
     valid = (img.max(axis=2) > 2).astype(np.uint8)
     valid = cv2.erode(valid, np.ones((7, 7), np.uint8))
     h = round(width * img.shape[0] / img.shape[1])
@@ -281,10 +283,7 @@ SRC_W = {"front": {"ground": 1.0, "dmap": 0.7, "dense": 0.4}, "side": {"dmap": 1
 def align(chunk: Path, views, cache: Path, out: Path):
     cloud = load_cloud(chunk, views, cache)
     dense = chunk / "04_dense"
-    dindex = {}
-    for fn in sorted(dense.glob("depth*.dmap")):
-        name, _, _ = st.read_dmap(fn, header_only=True)
-        dindex[name.split("images/", 1)[-1]] = fn
+    dindex = st.mvs_depth_index(chunk)       # OpenMVS .dmap or COLMAP depth maps
     Rg, o, s_g, rz = st.load_frame(chunk)
     res = {}
     allpairs = {}
@@ -304,7 +303,7 @@ def align(chunk: Path, views, cache: Path, out: Path):
             gd[(seg > 3)] = 0                                   # heightfield only where seg says ground
             refs["ground"] = gd
             if v["name"] in dindex:
-                _, D, conf = st.read_dmap(dindex[v["name"]])
+                D, conf = dindex[v["name"]]()
                 Dm = cv2.resize(D, (w, h), interpolation=cv2.INTER_NEAREST) * s_g
                 if conf is not None:
                     Dm[cv2.resize(conf, (w, h), interpolation=cv2.INTER_NEAREST) < 0.35] = 0
@@ -393,13 +392,14 @@ def flying_mask(d):
 
 def fuse(chunk: Path, views, cache: Path, align_res, voxel: float, frac: float, corridor: float = 35.0,
          cap_front: float = 35.0, cap_side: float = 25.0, hit_w: int = 512, obj_cap_front: float = 22.0,
-         side_road_cap: float = 9.0):
+         side_road_cap: float = 9.0, gh: dict | None = None, zlim: tuple = (-4.0, 15.0)):
+    """gh: ground height grid (default: from the chunk's ground mesh); zlim: grid z range (world)."""
     import torch
     torch.cuda.set_per_process_memory_fraction(frac)
     dev = "cuda"
     Cs = np.array([v["C"] for v in views])
-    lo = np.array([Cs[:, 0].min() - corridor - 1, Cs[:, 1].min() - corridor - 1, -4.0])
-    hi = np.array([Cs[:, 0].max() + corridor + 1, Cs[:, 1].max() + corridor + 1, 15.0])
+    lo = np.array([Cs[:, 0].min() - corridor - 1, Cs[:, 1].min() - corridor - 1, zlim[0]])
+    hi = np.array([Cs[:, 0].max() + corridor + 1, Cs[:, 1].max() + corridor + 1, zlim[1]])
     origin = np.floor(lo / voxel) * voxel
     dims = np.ceil((hi - origin) / voxel).astype(int)
     N = int(np.prod(dims))
@@ -408,7 +408,8 @@ def fuse(chunk: Path, views, cache: Path, align_res, voxel: float, frac: float, 
     NV = torch.zeros(N, dtype=torch.int16, device=dev)
     NF = torch.zeros(N, dtype=torch.int16, device=dev)
     stamp = torch.full((N,), -1, dtype=torch.int16, device=dev)
-    gh = ground_height(chunk, views)
+    if gh is None:
+        gh = ground_height(chunk, views)
     Ht = torch.from_numpy(gh["H"]).to(dev)
     o_t = torch.tensor(origin, dtype=torch.float32, device=dev)
     d_t = torch.tensor(dims, device=dev)
@@ -955,6 +956,7 @@ def main():
     ap.add_argument("--l-thr", type=float, default=0.9, help="log-odds threshold (0.85 ~ p 0.7)")
     ap.add_argument("--min-views", type=int, default=3)
     ap.add_argument("--no-preview", action="store_true")
+    ap.add_argument("--site", type=Path, default=Path("docs"), help="static site root; files go to <site>/v3")
     a = ap.parse_args()
     chunk = a.chunk
     out = chunk / "14_v3"
@@ -995,7 +997,7 @@ def main():
         if not a.no_preview:
             previews(E, F, out, views)
         write_report(out, summary, al["stats"])
-        dst = Path("docs") / "v3"
+        dst = a.site / "v3"
         dst.mkdir(parents=True, exist_ok=True)
         for fn in ("occ.bin", "occ.json", "lanes.json"):
             shutil.copy2(out / fn, dst / fn)

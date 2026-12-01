@@ -254,7 +254,7 @@ experiment that is not used by the viewer.
 
 ```text
 # Windows: gsplat compiles its CUDA kernels on first use; run in a VS x64 prompt
-python splat_train.py work_car\chunk_01 --steps 40000 --max-w 1600 --cams front,left_pillar,right_pillar
+python splat_train.py work_car\chunk_01 --steps 60000 --max-w 2000 --cap 3500000 --cams front,left_pillar,right_pillar --depth-weight 0.15 --mvs-depth
 python explore.py work_car\chunk_01 --site docs --v2 --no-serve
 ```
 

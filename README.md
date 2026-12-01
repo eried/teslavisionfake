@@ -258,6 +258,28 @@ python splat_train.py work_car\chunk_01 --steps 40000 --max-w 1600 --cams front,
 python explore.py work_car\chunk_01 --site docs --v2 --no-serve
 ```
 
+### v3: occupancy, Tesla-display style (`docs/v3/`)
+
+A third, different approach (`occ_v3.py`, notes in `research/v3_research.md`): no
+photogrammetry or splat training, but per-frame learned perception fused into a
+20 cm voxel grid, drawn like the in-car FSD visualization:
+
+- metric depth per view with Depth Anything V2 Metric Outdoor (on gamma-lifted
+  night frames), scale fitted robustly per view against the road heightfield,
+  the OpenMVS depth maps and the dense cloud, smoothed per camera;
+- semantics per view with Mask2Former (Mapillary Vistas): road, lane marking,
+  snow/terrain, vegetation, poles, buildings, vehicles, people;
+- log-odds occupancy with free-space carving and a class vote; ground classes
+  collapse to a smooth height map, everything else stays raw voxels, so the
+  crashed cars appear as observed occupancy, not as placed models;
+- `occ.bin` (10 bytes per voxel, importance-sorted so phones load a prefix),
+  `occ.json`, `lanes.json`; the viewer renders it as one instanced mesh with
+  FSD / Photo / Classes looks.
+
+```text
+python occ_v3.py work_car\chunk_01 --voxel 0.2
+```
+
 ## Third-party car model
 
 The animation uses "2025 Tesla Model Y" by **BloxBloger** on Sketchfab

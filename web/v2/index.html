@@ -23,7 +23,7 @@
            cursor: pointer; font: inherit; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
   button.on { outline: 2px solid var(--accent); outline-offset: -1px; }
   #actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-  #links { display: contents; } #v1 { background: #262a30; color: #e6e8ea; border: 1px solid #2f343b; border-radius: 8px; padding: 6px 10px; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+  #links { display: contents; } #v1, #v3 { background: #262a30; color: #e6e8ea; border: 1px solid #2f343b; border-radius: 8px; padding: 6px 10px; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
   #help { margin-top: 10px; }
   #err { color: #ff8b8b; margin-top: 6px; }
   #credit { position: fixed; right: 10px; bottom: 8px; color: var(--muted); font-size: 11px; }
@@ -132,6 +132,7 @@
     <button id="chase">Chase</button>
     <button id="top">Top</button>
     <a id="v1" href="../">v1 viewer</a>
+    <a id="v3" href="../v3/">v3: occupancy</a>
     <button id="scopy" title="Copy all settings, car position and camera view">⧉ Copy settings</button>
     <button id="spaste" title="Paste settings copied earlier">Paste settings</button>
     <textarea id="spbox" hidden placeholder="Paste settings here, then press Enter" rows="2"

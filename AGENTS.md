@@ -21,14 +21,15 @@ See README.md for the pipeline. This file holds the rules and the current state.
   telemetry.
 - The source pages are `web/*/index.html`. Copy them into `docs/` after editing.
 
-## State (2026-12-01)
-- `docs/minute` v1 is built. v2 is training: 40k steps, cap 2.2M, 1400 px.
-  A 3.5M / 1800 px run overflowed the 12 GB of VRAM and diverged.
-  After training: `explore.py work_car/chunk_02 --site docs/minute --v2 --no-serve`,
-  then `occ_v3.py work_car/chunk_02 --voxel 0.2 --site docs/minute`, then copy
-  `web/v3/index.html` to `docs/minute/v3/`.
+## State (2026-12-02)
+- `docs/minute` v1, v2 and v3 are published. v2: 40k steps, 2.0M splats, 1400 px,
+  holdout PSNR 27.88. It does not use `--mvs-depth`: chunk_02's COLMAP night depth
+  maps (2-13% valid) made training diverge after about 14k steps. Road depth alone
+  converges.
+- `splat_train.py --norm-max` (default 170 m) caps the normalisation scale. Without
+  the cap, long drives take step sizes about 3x too large.
 - More minutes need the owner to decrypt them at dashcam.tesla.com (their login).
   Then run `occ_minute.py --all`.
 - Known v3 issues: the two ditch cars merge into one blob; lane z sits about 0.4 m low;
   the left pillar is the weakest camera; the chunk_02 MVS cloud is sparse (357k points).
-  Optional improvement: densify with OpenMVS.
+  Optional improvement: densify with OpenMVS, then retry `--mvs-depth`.

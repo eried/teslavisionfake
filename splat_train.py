@@ -357,6 +357,8 @@ def main() -> None:
     ap.add_argument("--needle-weight", type=float, default=0.05)
     ap.add_argument("--mvs-depth", action="store_true", help="also supervise with OpenMVS per-view depth maps")
     ap.add_argument("--export-only", action="store_true", help="re-export <out>/params.pt, no training")
+    ap.add_argument("--norm-max", type=float, default=170.0,
+                    help="cap the normalisation scale (m per unit) so long drives keep the tuned step sizes")
     ap.add_argument("--holdout", type=int, default=0, help="score every Nth frame (not trained on)")
     ap.add_argument("--tag", default="", help="name for the results line in 12_splat/results.txt")
     ap.add_argument("--out", default="", help="output folder inside the chunk (default 12_splat)")
@@ -403,6 +405,10 @@ def main() -> None:
     Cs = np.array([v["C"] for v in views])
     ctr = Cs.mean(0)
     L = float(np.linalg.norm(Cs - ctr, axis=1).max())
+    if a.norm_max and L > a.norm_max:
+        # Long drives: lrs / MCMC noise are relative to L, so a 800 m street would move
+        # splats ~3x farther per step (in metres) than the tuned 160 m clip, and diverge.
+        L = float(a.norm_max)
     print(f"normalise: centre {ctr.round(1)}, scale {L:.1f} m per unit")
     for v in views + test:
         V = v["V"].copy()

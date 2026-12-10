@@ -857,6 +857,10 @@ def main():
         scene.render.engine = "CYCLES"
         scene.cycles.samples = a.samples
         scene.cycles.use_denoising = True
+        # keep the synced scene / BVH between frames (otherwise each frame spends ~10 s
+        # on the CPU rebuilding a long street), and resume by skipping frames on disk
+        scene.render.use_persistent_data = True
+        scene.render.use_overwrite = False
         prefs = bpy.context.preferences.addons["cycles"].preferences
         for backend in ("OPTIX", "CUDA"):
             try:

@@ -32,6 +32,17 @@ def extract_plates(chunk: Path, fps: int, dest: Path, size: tuple[int, int], cro
     off = float(((sync.get("cameras") or {}).get(ref) or {}).get("offset_ms", 0))
     ss = (timing["start_ms"] - off) / 1000.0
     dur = (timing["end_ms"] - timing["start_ms"]) / 1000.0
+    # The crop is for the app's HUD-strip exports (picture in the top-left 724x470).
+    # Decrypted TeslaCam originals are the full frame: no crop.
+    pr = subprocess.run([str(pipeline.ffmpeg_bin()).replace("ffmpeg", "ffprobe"), "-v", "error", "-select_streams", "v:0",
+                         "-show_entries", "stream=width,height", "-of", "csv=p=0", str(src)],
+                        capture_output=True, text=True)
+    try:
+        sw, sh = (int(x) for x in pr.stdout.strip().split(",")[:2])
+        if sw > 1500:
+            crop = (sw, sh)
+    except ValueError:
+        pass
     dest.mkdir(parents=True, exist_ok=True)
     for old in dest.glob("*.png"):
         old.unlink()

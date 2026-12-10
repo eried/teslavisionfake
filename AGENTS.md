@@ -16,12 +16,14 @@ See README.md for the pipeline. This file holds the rules and the current state.
   the 19 s crash clip, `work_car/chunk_01`.
 - `docs/minute/` (+ `v2/`, `v3/`): the full decrypted minute, `work_car/chunk_02`,
   config `config_car_minute.yaml`.
+- `docs/v4/`: generated chase camera (MeanFlow model, recorded offline as grid videos),
+  `work_car/chunk_01/15_v4`. Scripts `v4_data.py`, `v4_train.py`, `v4_record.py`.
 - `docs/m/<name>/`: fast v3 occupancy for any minute, built with
   `python occ_minute.py --all input/from_car/decrypted`. No COLMAP; poses come from
   telemetry.
 - The source pages are `web/*/index.html`. Copy them into `docs/` after editing.
 
-## State (2026-12-02)
+## State (2026-12-10)
 - `docs/minute` v1, v2 and v3 are published. v2: 40k steps, 2.0M splats, 1400 px,
   holdout PSNR 27.88. It does not use `--mvs-depth`: chunk_02's COLMAP night depth
   maps (2-13% valid) made training diverge after about 14k steps. Road depth alone
@@ -33,3 +35,7 @@ See README.md for the pipeline. This file holds the rules and the current state.
 - Known v3 issues: the two ditch cars merge into one blob; lane z sits about 0.4 m low;
   the left pillar is the weakest camera; the chunk_02 MVS cloud is sparse (357k points).
   Optional improvement: densify with OpenMVS, then retry `--mvs-depth`.
+- v4 is published: 25k steps (about 4.6 h, batch 24, bf16), 2-step sampling. PSNR against
+  the splat target: chase 22.7 dB, high 20.4 dB; all cameras off 21.1 dB vs 23.7. Views are
+  soft. To improve: more steps, more data (other minutes), or a bigger VAE/latent. Render
+  cameras in batches of 8 (40 at once takes 18 s and 16 GB); decode the VAE in fp32.

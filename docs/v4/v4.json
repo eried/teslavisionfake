@@ -1,0 +1,1 @@
+{"fps": 18.0, "frames": 337, "tile": [512, 288], "cols": 3, "hfov": 75.0, "yaws": [-60, -45, -30, -15, 0, 15, 30, 45, 60], "heights": {"chase": {"dist": 7.5, "height": 2.8}, "high": {"dist": 9.5, "height": 8.0}}, "steps": 2, "car_back": 1.85, "car_down": 1.3, "tests": ["all cameras", "front camera off", "all cameras off", "splat target"]}

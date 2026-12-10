@@ -85,6 +85,7 @@
     #dash svg { width: 36px; height: 36px; }
     #dash .row { grid-column: 1 / 6; }
   }
+  [hidden] { display: none !important; }
 </style>
 <script type="importmap">
 { "imports": {
@@ -129,6 +130,7 @@
   <div id="more">
     <a class="lnk" href="../">v1 viewer</a>
     <a class="lnk" href="../v2/">v2: splats</a>
+    <a class="lnk" id="v4" href="../v4/" hidden>v4: generated</a>
     <a class="lnk" id="vmin" href="../minute/v3/">Full minute</a>
     <button id="scopy" title="Copy all settings, car position and camera view">⧉ Copy settings</button>
     <button id="spaste" title="Paste settings copied earlier">Paste settings</button>
@@ -982,5 +984,7 @@ renderer.setAnimationLoop(() => {
   if (composer && +$("bl").value > 0) composer.render(); else renderer.render(scene, camera);
 });
 </script>
+<script>/* v4 exists only for the crash clip: show the link when it is there */
+fetch("../v4/v4.json", { method: "HEAD" }).then(r => { if (r.ok) document.getElementById("v4").hidden = false; }).catch(() => {});</script>
 </body>
 </html>

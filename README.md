@@ -299,6 +299,36 @@ python occ_minute.py --all input\from_car\decrypted                  # all new m
 python occ_minute.py --build-rig work_car\chunk_01                   # only to rebuild rig_car.json
 ```
 
+### v4: generated chase camera (`docs/v4/`)
+
+A toy version of the "Reality View" idea (Tesla FSD v15; a community clone on Reddit used
+Conditional MeanFlow): a generative model paints a third-person view from the six real
+cameras, the virtual camera pose and its own previous frame. Nothing is rendered from 3D at
+view time.
+
+- `v4_data.py`: renders v2 splat views from random chase poses around the car (yaw ±70°,
+  height 1.8–10 m) as targets, encodes them with the SD VAE (`sd-vae-ft-mse`, 512×288 →
+  4×36×64), and stores DINOv2-small tokens of the six cameras (96 per camera).
+- `v4_train.py`: an 81M-parameter DiT (adaLN pose, cross-attention to camera tokens,
+  previous latent concatenated) trained with MeanFlow (arXiv 2505.13447; du/dt by finite
+  differences so fused attention works). About 4.6 h for 25k steps at batch 24 on a
+  12 GB GPU.
+- `v4_record.py`: samples every frame × 18 views (9 yaws × chase/high) with 2 steps and
+  feedback, writing 3×3 grid videos; the browser crossfades tiles and draws the car on top.
+
+`tools\v4env.bat` (git-ignored) is just the VS x64 environment plus a Python with gsplat,
+diffusers and transformers (`DINOv2` via `AutoModel`).
+
+```text
+tools\v4env.bat v4_data.py   work_car\chunk_01
+tools\v4env.bat v4_train.py  work_car\chunk_01 --steps 25000 --batch 24 --bf16
+tools\v4env.bat v4_record.py work_car\chunk_01 --site docs
+```
+
+Results on the crash clip (PSNR against the splat target): chase grid 22.7 dB, high grid
+20.4 dB. Camera test: all cameras 23.7 dB, front camera off 23.8 dB, all off 21.1 dB.
+Views are soft and smeared; the model only knows this one street.
+
 ## Third-party car model
 
 The animation uses "2025 Tesla Model Y" by **BloxBloger** on Sketchfab

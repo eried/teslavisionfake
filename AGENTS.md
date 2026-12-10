@@ -32,10 +32,15 @@ See README.md for the pipeline. This file holds the rules and the current state.
   the cap, long drives take step sizes about 3x too large.
 - More minutes need the owner to decrypt them at dashcam.tesla.com (their login).
   Then run `occ_minute.py --all`.
-- Known v3 issues: the two ditch cars merge into one blob; lane z sits about 0.4 m low;
-  the left pillar is the weakest camera; the chunk_02 MVS cloud is sparse (357k points).
+- Known v3 issues: the ditch cars (crash clip, x 76-90 m) are barely there: at night the
+  segmentation labels most of them building/person, only ~345 vehicle voxels remain (not a
+  clustering problem). Lanes are fine: the viewer drapes them onto the road surface. The left pillar is the weakest camera; the chunk_02 MVS cloud is sparse (357k points).
   Optional improvement: densify with OpenMVS, then retry `--mvs-depth`.
 - v4 is published: 25k steps (about 4.6 h, batch 24, bf16), 2-step sampling. PSNR against
   the splat target: chase 22.7 dB, high 20.4 dB; all cameras off 21.1 dB vs 23.7. Views are
   soft. To improve: more steps, more data (other minutes), or a bigger VAE/latent. Render
   cameras in batches of 8 (40 at once takes 18 s and 16 GB); decode the VAE in fp32.
+- `docs/minute/print.3mf` (250 mm) is built from the v2 splats, not the sparse MVS cloud:
+  `splat_cloud.py work_car/chunk_02 --topdown 0.1` renders the splats straight down into a
+  coloured point cloud (80% of cells observed vs 2% from MVS), then
+  `printable.py ... --cloud work_car/chunk_02/12_splat/cloud_world.ply --cell 0.3 --length-mm 250`.

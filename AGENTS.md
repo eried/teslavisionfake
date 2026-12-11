@@ -44,6 +44,10 @@ See README.md for the pipeline. This file holds the rules and the current state.
   (`work_car/chunk_01/15_v4b/model.pt`, 50k steps): minute chase 23.0 dB, high 19.7 dB, cameras
   off 20.5 vs 25.1 dB. On the clip it was not better (high 18.9 vs 20.4), so `docs/v4` was kept.
   Doubling steps and data did not sharpen the views; the bottleneck is likely the 4×36×64 latent.
+- Difix3D+ (`difix_views.py` + `splat_train.py --resume --extra --lr-scale 0.2`, 3 progressive
+  rounds on chunk_01, `12_splat_dp_r1..3`) cleans off-path views (less streaking, crisper
+  edges) but fades the yellow centre dashes; holdout PSNR 31.49 (control) -> 30.65. Not
+  published. A lower `--extra-weight` or masking the road in the Difix loss might keep the lanes.
 - `docs/minute/print.3mf` (250 mm) is built from the v2 splats, not the sparse MVS cloud:
   `splat_cloud.py work_car/chunk_02 --topdown 0.1` renders the splats straight down into a
   coloured point cloud (80% of cells observed vs 2% from MVS), then

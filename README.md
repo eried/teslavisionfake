@@ -329,6 +329,18 @@ Results on the crash clip (PSNR against the splat target): chase grid 22.7 dB, h
 20.4 dB. Camera test: all cameras 23.7 dB, front camera off 23.8 dB, all off 21.1 dB.
 Views are soft and smeared; the model only knows this one street.
 
+**Full minute (`docs/minute/v4/`).** One model trained on both drives (50k steps, about 10 h):
+
+```text
+tools\v4env.bat v4_data.py   work_car\chunk_02 --out 15_v4b
+tools\v4env.bat v4_train.py  work_car\chunk_01 --data work_car\chunk_01\15_v4,work_car\chunk_02\15_v4b --out 15_v4b --steps 50000 --batch 24 --bf16
+tools\v4env.bat v4_record.py work_car\chunk_02 --data 15_v4b --model work_car\chunk_01\15_v4b\model.pt --splat 12_splat --site <site>
+```
+
+Minute: chase 23.0 dB, high 19.7 dB; camera test 25.1 / 25.0 / 20.5 dB. The same model
+on the crash clip gave chase 22.6, high 18.9, tests 23.8 / 23.6 / 21.3: not better than the
+clip-only model, so `docs/v4` keeps the old recording.
+
 ## Third-party car model
 
 The animation uses "2025 Tesla Model Y" by **BloxBloger** on Sketchfab

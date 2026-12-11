@@ -138,24 +138,52 @@ def sample(model, prev, ctx, pose, steps: int = 2, noise=None):
 
 # ----------------------------------------------------------------- data
 class Data:
-    def __init__(self, root: Path, dev: str):
-        self.lat = np.load(root / "lat.npy", mmap_mode="r")
-        meta = json.loads((root / "runs.json").read_text(encoding="utf-8"))
-        self.runs = meta["runs"]
-        self.T = meta["run_len"]
-        self.cams = torch.from_numpy(np.load(root / "cams.npy")).to(dev)           # fp16 [N, 6, 96, 384]
+    """One or more 15_v4 data folders (several drives train one model)."""
+    def __init__(self, roots: list[Path], dev: str):
         self.dev = dev
-        n = len(self.runs)
-        self.val = list(range(n - max(8, n // 40), n))
-        self.train = list(range(0, n - len(self.val)))
-        self.lat_t = torch.from_numpy(np.ascontiguousarray(self.lat[:self.train[-1] + 1])).to(dev)  # fits: ~0.5 GB
+        self.runs, lat_t, cams, self.val = [], [], [], []
+        off = 0
+        self.T = None
+        self.val_lat = []
+        for root in roots:
+            lat = np.load(root / "lat.npy", mmap_mode="r")
+            meta = json.loads((root / "runs.json").read_text(encoding="utf-8"))
+            assert self.T in (None, meta["run_len"]), "all data folders need the same run length"
+            self.T = meta["run_len"]
+            c = np.load(root / "cams.npy")
+            n = len(meta["runs"])
+            nv = max(8, n // 40)
+            base = len(self.runs)
+            for r in meta["runs"]:
+                self.runs.append({**r, "start": r["start"] + off})
+            # train runs first (indices base .. base+n-nv-1), val runs last per folder
+            lat_t.append(torch.from_numpy(np.ascontiguousarray(lat[: n - nv])))
+            self.val_lat.append(np.ascontiguousarray(lat[n - nv:]))
+            self.val += list(range(base + n - nv, base + n))
+            cams.append(torch.from_numpy(c))
+            off += len(c)
+        self.lat_t = torch.cat(lat_t).to(dev)
+        self.cams = torch.cat(cams).to(dev)                         # fp16 [N, 6, 96, 384]
+        # map global run index -> row in lat_t (train) or val_lat
+        self.train, self.row = [], {}
+        k = 0
+        vset = set(self.val)
+        for i in range(len(self.runs)):
+            if i not in vset:
+                self.train.append(i)
+                self.row[i] = k
+                k += 1
         self.pose_all = torch.tensor([[r["yaw"], r["dist"], r["height"]] for r in self.runs], device=dev)
+        self.row_t = torch.full((len(self.runs),), -1, dtype=torch.long, device=dev)
+        for i, r in self.row.items():
+            self.row_t[i] = r
 
     def batch(self, B: int, cam_drop: float = 0.1, prev_drop: float = 0.15):
         ri = torch.tensor(random.choices(self.train, k=B), device=self.dev)
         k = torch.randint(0, self.T, (B,), device=self.dev)
-        x = self.lat_t[ri, k].float()
-        prev = self.lat_t[ri, (k - 1).clamp(min=0)].float()
+        rr = self.row_t[ri]
+        x = self.lat_t[rr, k].float()
+        prev = self.lat_t[rr, (k - 1).clamp(min=0)].float()
         sig = torch.rand(B, 1, 1, 1, device=self.dev) * 0.4
         prev = prev + sig * torch.randn_like(prev)
         drop = (torch.rand(B, device=self.dev) < prev_drop) | (k == 0)
@@ -188,14 +216,17 @@ def main() -> None:
     ap.add_argument("--dim", type=int, default=512)
     ap.add_argument("--depth", type=int, default=12)
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--data", default="", help="comma list of 15_v4 data folders (default <chunk>/15_v4)")
+    ap.add_argument("--out", default="15_v4", help="folder inside <chunk> for model.pt")
     ap.add_argument("--log-every", type=int, default=500)
     ap.add_argument("--bf16", action="store_true", help="bf16 autocast for the gradient pass")
     a = ap.parse_args()
     dev = "cuda"
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
-    root = a.chunk / "15_v4"
-    data = Data(root, dev)
+    root = a.chunk / a.out
+    root.mkdir(parents=True, exist_ok=True)
+    data = Data([Path(d) for d in a.data.split(",")] if a.data else [a.chunk / "15_v4"], dev)
     model = RealityNet(d=a.dim, depth=a.depth).to(dev)
     ema = copy.deepcopy(model).eval().requires_grad_(False)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.0, betas=(0.9, 0.95))
@@ -263,7 +294,7 @@ def main() -> None:
 def evaluate(model, data: Data, n: int = 48) -> str:
     """Held-out runs: latent MSE of 1- and 2-step samples (teacher-forced previous frame)."""
     g = torch.Generator(device=data.dev).manual_seed(0)
-    lat = torch.from_numpy(np.ascontiguousarray(data.lat[data.val])).to(data.dev).float()    # [V, T, 4, h, w]
+    lat = torch.from_numpy(np.concatenate(data.val_lat)).to(data.dev).float()    # [V, T, 4, h, w]
     V, T = lat.shape[:2]
     vi = torch.arange(n, device=data.dev) % V
     k = (torch.arange(n, device=data.dev) * 7) % T

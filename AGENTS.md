@@ -40,6 +40,10 @@ See README.md for the pipeline. This file holds the rules and the current state.
   the splat target: chase 22.7 dB, high 20.4 dB; all cameras off 21.1 dB vs 23.7. Views are
   soft. To improve: more steps, more data (other minutes), or a bigger VAE/latent. Render
   cameras in batches of 8 (40 at once takes 18 s and 16 GB); decode the VAE in fp32.
+- `docs/minute/v4` is published from one model trained on both drives
+  (`work_car/chunk_01/15_v4b/model.pt`, 50k steps): minute chase 23.0 dB, high 19.7 dB, cameras
+  off 20.5 vs 25.1 dB. On the clip it was not better (high 18.9 vs 20.4), so `docs/v4` was kept.
+  Doubling steps and data did not sharpen the views; the bottleneck is likely the 4×36×64 latent.
 - `docs/minute/print.3mf` (250 mm) is built from the v2 splats, not the sparse MVS cloud:
   `splat_cloud.py work_car/chunk_02 --topdown 0.1` renders the splats straight down into a
   coloured point cloud (80% of cells observed vs 2% from MVS), then

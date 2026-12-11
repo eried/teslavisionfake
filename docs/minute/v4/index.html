@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Street reconstruction v4 · Generated chase view</title>
+<style>
+  :root { color-scheme: dark; --bg:#16191ee6; --line:#2a2f36; --muted:#8b939c; --accent:#3e8bff; }
+  html, body { margin: 0; height: 100%; background: #0b0c0e; color: #e6e8ea; font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
+  canvas { display: block; touch-action: none; }
+  #panel { position: fixed; top: 12px; left: 12px; width: 272px; background: var(--bg); border: 1px solid var(--line);
+           border-radius: 10px; padding: 12px 14px; z-index: 3; max-height: calc(100% - 48px); overflow: auto; }
+  h1 { font-size: 14px; margin: 0; } h1 small { color: var(--accent); font-weight: 600; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  button, a.btn { background: #22262c; color: #e6e8ea; border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px;
+           cursor: pointer; font: inherit; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
+  button.on { outline: 2px solid var(--accent); outline-offset: -1px; }
+  label.sl { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 8px; }
+  input[type=range] { width: 150px; accent-color: var(--accent); }
+  #about { margin-top: 10px; font-size: 12px; color: var(--muted); }
+  #about b { color: #c9ced4; font-weight: 600; }
+  #dash { position: fixed; top: 12px; right: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+          padding: 10px 14px; z-index: 3; min-width: 120px; }
+  #kmh { font-size: 30px; font-weight: 600; } #kmh small { font-size: 12px; color: var(--muted); font-weight: 400; }
+  #tlabels { position: fixed; inset: 0; pointer-events: none; z-index: 2; display: none; }
+  #tlabels div { position: absolute; background: #000a; padding: 3px 8px; border-radius: 6px; font-size: 12px; }
+  #hint { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); color: var(--muted); font-size: 12px; z-index: 2; }
+  #credit { position: fixed; right: 10px; bottom: 8px; color: var(--muted); font-size: 11px; z-index: 2; }
+  #credit a { color: inherit; }
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; color: var(--muted); z-index: 1; }
+  @media (max-width: 720px) {
+    #panel { top: auto; bottom: 0; left: 0; right: 0; width: auto; border-radius: 12px 12px 0 0; max-height: 46%; padding: 10px 12px; }
+    #dash { padding: 6px 10px; } #kmh { font-size: 22px; } #hint, #credit { display: none; }
+  }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<div id="loading">Loading recorded views…</div>
+<div id="panel">
+  <h1>Street reconstruction <small>v4 · generated</small></h1>
+  <div class="muted" id="sub">Reality View-style chase camera</div>
+  <div class="row" id="modes">
+    <button data-mode="gen" class="on">Generated</button>
+    <button data-mode="splat">Splat (target)</button>
+    <button data-mode="tests">Camera test</button>
+  </div>
+  <div class="row" id="heights">
+    <button data-h="chase" class="on">Chase</button>
+    <button data-h="high">High</button>
+  </div>
+  <label class="sl"><span>Orbit</span><input id="yaw" type="range" min="-60" max="60" step="any" value="0" aria-label="Orbit angle"></label>
+  <label class="sl"><span>Time</span><input id="time" type="range" min="0" max="1000" step="any" value="0" aria-label="Time"></label>
+  <div class="row">
+    <button id="play">❚❚ Pause</button>
+    <button id="showcar" class="on">Car</button>
+  </div>
+  <div class="row">
+    <a class="btn" href="../">v1 viewer</a><a class="btn" href="../v2/">v2: splats</a><a class="btn" href="../v3/">v3: occupancy</a>
+  </div>
+  <div id="about">
+    <b>How this works.</b> Every frame here is painted by a small generative model (a conditional
+    MeanFlow transformer, 2 sampling steps), not rendered from 3D. Its inputs are the six real car
+    cameras at that instant, where the virtual camera sits, and its own previous frame: the same
+    recipe Tesla describes for FSD v15's Reality View, at toy scale.
+    It was trained on renders of the v2 splats for this minute and the 19 s crash clip, so it
+    reproduces these two streets; it has never seen another road. The browser does not run the model: the views were recorded
+    offline (<span id="nviews">18</span> virtual cameras × every frame) and you drag between them.
+    The 3D car is drawn on top. <b>Camera test</b> shows the same view with the front camera, then
+    all cameras, switched off. Measured against the splat target (PSNR): all cameras 25.1 dB,
+    front camera off 25.0 dB, all cameras off 20.5 dB. The front camera alone barely matters
+    because the side cameras and the model's own previous frame cover it; with everything off
+    it drifts into a generic road. Whole grid: chase 23.0 dB, high 19.7 dB.
+  </div>
+</div>
+<div id="dash"><div id="kmh">–<small> km/h</small></div><div class="muted" id="tt">0.0 s</div></div>
+<div id="tlabels"></div>
+<div id="hint">Drag sideways to orbit · space = play / pause</div>
+<div id="credit">Car: <a href="https://sketchfab.com/3d-models/none-619601e7800d418da5922c4fa7833f74" target="_blank" rel="noopener">"2025 Tesla Model Y" by BloxBloger</a>, <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener">CC BY-NC 4.0</a></div>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const $ = id => document.getElementById(id);
+THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
+const meta = await (await fetch("v4.json")).json();
+const [TW, TH] = meta.tile, COLS = meta.cols, ASPECT = TW / TH;
+$("nviews").textContent = meta.yaws.length * Object.keys(meta.heights).length;
+let tele = null;
+try { const r = await fetch("../telemetry.json"); if (r.ok) tele = await r.json(); } catch {}
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.55;
+
+// ---- recorded videos -----------------------------------------------------------
+const vids = {};
+function video(name) {
+  if (vids[name]) return vids[name];
+  const v = document.createElement("video");
+  Object.assign(v, { src: name + ".mp4", muted: true, loop: true, playsInline: true, crossOrigin: "anonymous", preload: "auto" });
+  v.setAttribute("playsinline", "");
+  const tex = new THREE.VideoTexture(v);
+  tex.colorSpace = THREE.NoColorSpace;      // shown as-is by the raw background shader
+  tex.minFilter = THREE.LinearFilter;
+  return (vids[name] = { v, tex });
+}
+let mode = "gen", height = "chase", playing = true, yaw = 0, cur = null;
+function source() { return mode === "tests" ? "tests" : `${mode}_${height}`; }
+function switchVideo() {
+  const t = cur ? cur.v.currentTime : 0;
+  const next = video(source());
+  if (cur && cur !== next) cur.v.pause();
+  next.v.currentTime = t;
+  if (playing) next.v.play().catch(() => {});
+  cur = next;
+  bgMat.uniforms.map.value = next.tex;
+  bgMat.uniforms.grid.value.set(mode === "tests" ? 2 : COLS, mode === "tests" ? 2 : 3);
+  $("tlabels").style.display = mode === "tests" ? "block" : "none";
+  layoutLabels();
+}
+
+// background quad: one tile (or a cross-fade of two neighbouring tiles) of the grid video
+const bgMat = new THREE.ShaderMaterial({
+  uniforms: { map: { value: null }, grid: { value: new THREE.Vector2(3, 3) }, a: { value: 0 }, b: { value: 0 }, w: { value: 0 }, whole: { value: 0 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `uniform sampler2D map; uniform vec2 grid; uniform float a, b, w, whole; varying vec2 vUv;
+    vec2 tileUv(float i){ float c = mod(i, grid.x), r = floor(i / grid.x);
+      return vec2((c + vUv.x) / grid.x, 1.0 - (r + 1.0 - vUv.y) / grid.y); }
+    void main(){ if (whole > 0.5) { gl_FragColor = texture2D(map, vUv); return; }
+      vec4 ca = texture2D(map, tileUv(a)), cb = texture2D(map, tileUv(b));
+      gl_FragColor = mix(ca, cb, w); }`,
+  depthTest: false, depthWrite: false });
+const bgScene = new THREE.Scene(), bgCam = new THREE.Camera();
+bgScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), bgMat));
+
+// ---- car overlay (camera matched to the recorded virtual camera) ---------------
+const scene = new THREE.Scene();
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.add(new THREE.HemisphereLight(0x8899aa, 0x222018, 0.5));
+const key = new THREE.DirectionalLight(0xffe2b8, 1.2); key.position.set(-8, 6, 12); scene.add(key);
+const vfov = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(meta.hfov) / 2) / ASPECT);
+const camera = new THREE.PerspectiveCamera(THREE.MathUtils.radToDeg(vfov), ASPECT, 0.1, 500);
+let car = null, brake = [];
+new GLTFLoader().load("../car.glb", gltf => {
+  const m = gltf.scene;
+  const bx = new THREE.Box3().setFromObject(m), size = bx.getSize(new THREE.Vector3()), ctr = bx.getCenter(new THREE.Vector3());
+  const inner = new THREE.Group(); inner.add(m);
+  m.position.sub(new THREE.Vector3(ctr.x, bx.min.y, ctr.z));
+  inner.rotation.x = Math.PI / 2;
+  const holder = new THREE.Group(); holder.add(inner);
+  holder.rotation.z = size.z > size.x ? -Math.PI / 2 : 0;
+  car = new THREE.Group(); car.add(holder); scene.add(car);
+  m.traverse(o => { const mt = o.isMesh && o.material; if (!mt) return;
+    if (/brake|tail|rear.?light/i.test(o.name + " " + (mt.name || ""))) brake.push(mt); });
+  const sc = document.createElement("canvas"); sc.width = sc.height = 64;
+  const g = sc.getContext("2d"), rg = g.createRadialGradient(32, 32, 4, 32, 32, 32);
+  rg.addColorStop(0, "rgba(0,0,0,0.8)"); rg.addColorStop(0.6, "rgba(0,0,0,0.5)"); rg.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = rg; g.fillRect(0, 0, 64, 64);
+  const sh = new THREE.Mesh(new THREE.PlaneGeometry(6.0, 3.0), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(sc), transparent: true, depthWrite: false }));
+  sh.position.z = 0.02; car.add(sh);
+});
+
+function placeCamera() {
+  const h = meta.heights[height];
+  const y = THREE.MathUtils.degToRad(yaw), a = Math.PI + y;
+  camera.position.set(h.dist * Math.cos(a), h.dist * Math.sin(a), h.height);
+  camera.lookAt(2.5 * Math.max(Math.cos(y), 0), 0, 0.7);
+}
+
+// ---- layout (letterboxed 16:9 view) --------------------------------------------
+let vp = { x: 0, y: 0, w: 1, h: 1 };
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  let w = innerWidth, h = w / ASPECT;
+  if (h > innerHeight) { h = innerHeight; w = h * ASPECT; }
+  if (innerWidth / innerHeight < ASPECT && innerWidth <= 720) { h = Math.min(innerHeight * 0.54, innerWidth / ASPECT); w = h * ASPECT; }
+  vp = { x: (innerWidth - w) / 2, y: innerWidth <= 720 ? innerHeight - h - (innerHeight * 0.46) : (innerHeight - h) / 2, w, h };
+  if (vp.y < 0) vp.y = 0;
+  layoutLabels();
+}
+function layoutLabels() {
+  const box = $("tlabels"); box.innerHTML = "";
+  if (mode !== "tests") return;
+  meta.tests.forEach((t, i) => {
+    const d = document.createElement("div"); d.textContent = t;
+    d.style.right = (innerWidth - vp.x - (i % 2 + 1) * vp.w / 2 + 8) + "px";
+    d.style.top = (vp.y + (Math.floor(i / 2) + 1) * vp.h / 2 - 34) + "px";
+    box.appendChild(d);
+  });
+}
+addEventListener("resize", resize); resize();
+
+// ---- controls ------------------------------------------------------------------
+document.querySelectorAll("#modes button").forEach(b => b.onclick = () => {
+  mode = b.dataset.mode; document.querySelectorAll("#modes button").forEach(x => x.classList.toggle("on", x === b)); switchVideo(); });
+document.querySelectorAll("#heights button").forEach(b => b.onclick = () => {
+  height = b.dataset.h; document.querySelectorAll("#heights button").forEach(x => x.classList.toggle("on", x === b)); switchVideo(); });
+$("yaw").oninput = e => { yaw = +e.target.value; };
+$("time").oninput = e => { if (cur) cur.v.currentTime = e.target.value / 1000 * meta.frames / meta.fps; };
+function togglePlay() {
+  playing = !playing; $("play").textContent = playing ? "❚❚ Pause" : "▶ Play";
+  if (cur) playing ? cur.v.play().catch(() => {}) : cur.v.pause();
+}
+$("play").onclick = togglePlay;
+addEventListener("keydown", e => { if (e.code === "Space") { e.preventDefault(); togglePlay(); } });
+let showCar = true;
+$("showcar").onclick = () => { showCar = !showCar; $("showcar").classList.toggle("on", showCar); };
+let drag = null;
+renderer.domElement.addEventListener("pointerdown", e => { drag = { x: e.clientX, yaw }; renderer.domElement.setPointerCapture(e.pointerId); });
+renderer.domElement.addEventListener("pointermove", e => {
+  if (!drag) return;
+  yaw = THREE.MathUtils.clamp(drag.yaw - (e.clientX - drag.x) * 0.25, -60, 60); $("yaw").value = yaw; });
+renderer.domElement.addEventListener("pointerup", () => { drag = null; });
+
+// ---- loop ----------------------------------------------------------------------
+function teleAt(t) {
+  if (!tele) return null;
+  const rows = tele.rows; let lo = 0, hi = rows.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (rows[m][1] <= t) lo = m; else hi = m - 1; }
+  return rows[lo];
+}
+switchVideo();
+cur.v.addEventListener("loadeddata", () => $("loading").remove(), { once: true });
+renderer.setAnimationLoop(() => {
+  if (!drag && mode !== "tests") {             // settle on the nearest recorded angle
+    const s = meta.yaws[1] - meta.yaws[0], near = Math.round(yaw / s) * s;
+    yaw += (near - yaw) * 0.12; if (Math.abs(near - yaw) < 0.05) yaw = near; $("yaw").value = yaw;
+  }
+  const s = meta.yaws[1] - meta.yaws[0], f = (yaw - meta.yaws[0]) / s;
+  const ia = THREE.MathUtils.clamp(Math.floor(f), 0, meta.yaws.length - 1), ib = Math.min(ia + 1, meta.yaws.length - 1);
+  bgMat.uniforms.a.value = ia; bgMat.uniforms.b.value = ib; bgMat.uniforms.w.value = THREE.MathUtils.clamp(f - ia, 0, 1);
+  bgMat.uniforms.whole.value = mode === "tests" ? 1 : 0;
+  const t = cur ? cur.v.currentTime : 0;
+  if (cur && !drag && document.activeElement !== $("time")) $("time").value = t / (meta.frames / meta.fps) * 1000;
+  const row = teleAt(t);
+  $("tt").textContent = t.toFixed(1) + " s";
+  if (row) $("kmh").innerHTML = Math.round(row[2]) + "<small> km/h</small>";
+  brake.forEach(m => { if (m.emissive) { m.emissive.setRGB(1, 0, 0); m.emissiveIntensity = row && row[5] ? 3 : 0.6; } });
+  renderer.setScissorTest(false); renderer.clear();
+  renderer.setViewport(vp.x, innerHeight - vp.y - vp.h, vp.w, vp.h);
+  renderer.setScissor(vp.x, innerHeight - vp.y - vp.h, vp.w, vp.h); renderer.setScissorTest(true);
+  renderer.render(bgScene, bgCam);
+  if (car && showCar && mode !== "tests") { placeCamera(); renderer.clearDepth(); renderer.render(scene, camera); }
+});
+</script>
+</body>
+</html>

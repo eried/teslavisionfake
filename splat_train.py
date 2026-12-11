@@ -362,6 +362,11 @@ def main() -> None:
     ap.add_argument("--holdout", type=int, default=0, help="score every Nth frame (not trained on)")
     ap.add_argument("--tag", default="", help="name for the results line in 12_splat/results.txt")
     ap.add_argument("--out", default="", help="output folder inside the chunk (default 12_splat)")
+    ap.add_argument("--resume", default="", help="start from <chunk>/<this>/params.pt (fine-tune)")
+    ap.add_argument("--extra", default="", help="pseudo views from difix_views.py (<chunk>/<this>)")
+    ap.add_argument("--lr-scale", type=float, default=1.0,
+                    help="scale all learning rates (fine-tuning: ~0.2; MCMC noise scales with the means lr)")
+    ap.add_argument("--extra-weight", type=float, default=0.5, help="loss weight of the pseudo views")
     a = ap.parse_args()
 
     if a.export_only:
@@ -409,6 +414,25 @@ def main() -> None:
         # Long drives: lrs / MCMC noise are relative to L, so a 800 m street would move
         # splats ~3x farther per step (in metres) than the tuned 160 m clip, and diverge.
         L = float(a.norm_max)
+    resume = None
+    if a.resume:
+        resume = torch.load(a.chunk / a.resume / "params.pt", map_location="cpu", weights_only=False)
+        L, ctr = float(resume["L"]), np.asarray(resume["ctr"], np.float64)
+    n_ex = 0
+    for ed in [a.chunk / x for x in a.extra.split(",") if x]:
+        ej = json.loads((ed / "views.json").read_text(encoding="utf-8"))
+        for e in ej["views"]:
+            img = cv2.imread(str(ed / "fixed" / f"{e['name']}.jpg"))
+            if img is None:
+                continue
+            rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            V = np.asarray(e["V"], np.float32)
+            views.append({"name": "extra/" + e["name"], "cam": "extra", "K": np.asarray(e["K"], np.float32), "V": V,
+                          "rgb": torch.from_numpy(rgb), "valid": torch.ones(rgb.shape[:2], dtype=torch.uint8),
+                          "w": e["w"], "h": e["h"], "C": -V[:3, :3].T @ V[:3, 3], "extra": True})
+            n_ex += 1
+    if n_ex:
+        print(f"extra: {n_ex} pseudo views (weight {a.extra_weight})")
     print(f"normalise: centre {ctr.round(1)}, scale {L:.1f} m per unit")
     for v in views + test:
         V = v["V"].copy()
@@ -430,10 +454,17 @@ def main() -> None:
         "opacities": torch.nn.Parameter(torch.logit(torch.full((N,), a.init_opacity))),
         "sh0": torch.nn.Parameter(sh[:, :1].contiguous()),
         "shN": torch.nn.Parameter(sh[:, 1:].contiguous()),
-    }).to(dev)
+    })
+    if resume is not None:
+        params = torch.nn.ParameterDict({k: torch.nn.Parameter(resume[k].float().contiguous())
+                                         for k in ("means", "scales", "quats", "opacities", "sh0", "shN")})
+        a.cap = max(a.cap, len(params["means"]))
+        print(f"resume: {len(params['means'])} splats from {a.resume}")
+    params = params.to(dev)
     scene_scale = 1.1
     lrs = {"means": 1.6e-4 * scene_scale, "scales": 5e-3, "quats": 1e-3, "opacities": 5e-2,
            "sh0": 2.5e-3, "shN": 2.5e-3 / 20}
+    lrs = {k: v * a.lr_scale for k, v in lrs.items()}
     # SelectiveAdam: only Gaussians seen in this view move. On a long street each
     # one is visible in a few % of the frames; plain Adam would let the (tiny,
     # always-on) regularisers shrink everything to nothing in between.
@@ -479,6 +510,8 @@ def main() -> None:
         l1 = ((img - gt).abs() * valid).sum() / (valid.sum() * 3 + 1)
         ss = (ssim(img.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2)) * valid.permute(0, 3, 1, 2)).sum() / (valid.sum() * 3 + 1)
         loss = 0.8 * l1 + 0.2 * (1 - ss)
+        if v.get("extra"):
+            loss = loss * a.extra_weight
         if depth is not None and "gdepth" in v:
             gd = v["gdepth"].to(dev)
             dr = F.adaptive_avg_pool2d(depth[None], gd.shape)[0, 0]
@@ -532,6 +565,7 @@ def main() -> None:
             print(f"step {step:6d}  l1(avg) {run_l1:.4f}  skipped {bad}  n {len(params['means'])}  "
                   f"{time.time() - t0:.0f}s", flush=True)
 
+    torch.save({**{k: v.detach().cpu() for k, v in params.items()}, "L": L, "ctr": torch.tensor(ctr)}, out / "params.pt")
     # previews
     with torch.no_grad():
         for v in views[:: max(1, n_img // 8)][:8]:
@@ -550,7 +584,7 @@ def main() -> None:
                                        v["w"], v["h"], sh_degree=a.sh, near_plane=0.2 / L, far_plane=500.0 / L)
             r2 = (img2[0].clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)
             both = np.concatenate([v["rgb"].numpy(), r, r2], 1)
-            cv2.imwrite(str(out / "preview" / (v["name"].replace("/", "_"))), cv2.cvtColor(both, cv2.COLOR_RGB2BGR))
+            cv2.imwrite(str(out / "preview" / (Path(v["name"]).stem + ".jpg" if v.get("extra") else v["name"].replace("/", "_"))), cv2.cvtColor(both, cv2.COLOR_RGB2BGR))
 
         psnrs = []
         for v in test:

@@ -133,10 +133,11 @@ def main() -> None:
     ap.add_argument("--splat", default="12_splat_final")
     ap.add_argument("--runs", type=int, default=640)
     ap.add_argument("--run-len", type=int, default=40)
+    ap.add_argument("--out", default="15_v4", help="output folder inside <chunk>")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     dev = "cuda"
-    out = a.chunk / "15_v4"
+    out = a.chunk / a.out
     (out / "preview").mkdir(parents=True, exist_ok=True)
     org, hd = car_track(a.chunk)
     n = len(org)

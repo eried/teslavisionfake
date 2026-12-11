@@ -63,14 +63,16 @@ def main() -> None:
     ap.add_argument("--splat", default="12_splat_final")
     ap.add_argument("--steps", type=int, default=2)
     ap.add_argument("--max-frames", type=int, default=0, help="test: record only the first N frames")
+    ap.add_argument("--data", default="15_v4", help="data folder inside <chunk> (cams.npy, runs.json)")
+    ap.add_argument("--model", type=Path, default=None, help="model.pt (default <chunk>/<data>/model.pt)")
     ap.add_argument("--no-feedback", action="store_true", help="do not feed the previous output back")
     a = ap.parse_args()
     dev = "cuda"
-    root = a.chunk / "15_v4"
+    root = a.chunk / a.data
     out = a.site / "v4"
     out.mkdir(parents=True, exist_ok=True)
     meta = json.loads((root / "runs.json").read_text(encoding="utf-8"))
-    ck = torch.load(root / "model.pt", map_location=dev, weights_only=False)
+    ck = torch.load(a.model or root / "model.pt", map_location=dev, weights_only=False)
     model = RealityNet(d=ck["cfg"]["dim"], depth=ck["cfg"]["depth"]).to(dev).eval()
     model.load_state_dict(ck["ema"])
     vae = D.load_vae(dev, half=False)          # fp16 decoding can give NaNs with this VAE
@@ -82,7 +84,8 @@ def main() -> None:
         n = min(n, a.max_frames)
     K = D.intrinsics()
     W, H = D.W, D.H
-    fps = 18.0
+    ft = a.chunk / "frames_timing.json"
+    fps = float(json.loads(ft.read_text(encoding="utf-8")).get("fps", 18.0)) if ft.exists() else 18.0
 
     grid = [(name, yaw, dv, hv) for name, (dv, hv) in HEIGHTS.items() for yaw in YAWS]
     G = len(grid)
